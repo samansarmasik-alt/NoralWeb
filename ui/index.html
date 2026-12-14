@@ -296,6 +296,9 @@ function avColor(h){let s=0;for(const c of h)s+=c.charCodeAt(0);return AVC[s%AVC
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 function looksUrl(s){s=s.trim();return /^(https?:\/\/\S+)$/i.test(s)||/^[\w-]+(\.[\w-]+)+\/?\S*$/i.test(s)&&/\.(com|net|org|io|dev|edu|gov|tr|com\.tr|app|xyz|ai|co|me)(\/|\?|$|:)/i.test(s)}
 function norm(u){return /^https?:\/\//i.test(u)?u:"https://"+u}
+function isSafeHttpUrl(u){if(typeof u!=="string")return false;const s=u.trim();if(!s||/[\u0000-\u001f\u007f]/.test(s))return false;try{const p=new URL(s);return p.protocol==="http:"||p.protocol==="https:"}catch(e){return false}}
+function isSafeNavUrl(u){if(typeof u!=="string")return false;const s=u.trim();return s==="about:blank"||isSafeHttpUrl(s)}
+function blockUnsafeNav(){try{$("stxt").textContent=typeof T==="function"?T("blocked_scheme"):"engellendi: güvensiz şema"}catch(e){}}
 function host(u){try{return new URL(u).hostname.replace(/^www\./,"")}catch(e){return u}}
 function curTab(){return S.tabs.find(t=>t.on)}
 function curTabUrl(){const t=curTab();return t?t.url:"about:blank"}
@@ -316,7 +319,7 @@ function render(){
   const box=$("tabs");box.innerHTML="";
   S.tabs.forEach(t=>{const d=document.createElement("div");
     d.className="tab"+(t.on?" on":"");d.title=t.url;
-    const h=host(t.url),ch=(t.url==="about:blank"?"✦":h[0].toUpperCase());
+    const h=host(t.url),ch=(t.url==="about:blank"?"✦":(h?h[0].toUpperCase():"?"));
     d.innerHTML='<span class="avatar" style="background:'+avColor(h)+'">'+esc(ch)+'</span><span class="tt"><div></div><small></small></span><button class="x" title="Kapat">✕</button>';
     d.querySelector(".tt div").textContent=t.title;d.querySelector(".tt small").textContent=t.url==="about:blank"?"yeni sekme":t.url;
     d.onclick=()=>switchTab(t);
@@ -333,6 +336,8 @@ function closeTab(t){S.tabs=S.tabs.filter(x=>x!==t);
   if(!curTab())S.tabs[S.tabs.length-1].on=true;
   render();openUrl(curTabUrl(),false)}
 function openUrl(url,push){
+  if(typeof url!=="string"||!isSafeNavUrl(url)){blockUnsafeNav();return}
+  url=url.trim();
   if(push===undefined)push=true;
   let t=curTab();
   if(!t){S.tabs.forEach(x=>x.on=false);t={id:S.seq++,url:"about:blank",title:"Yeni sekme",on:true,hist:["about:blank"],hi:0};S.tabs.push(t)}
@@ -376,10 +381,11 @@ window.__noralPush=function(rep){
   $("stxt").textContent="model v"+rep.model.version+" · "+rep.model.clicks+" "+T("st_clicks")+" · "+(MODE==="noral"?T("st_neural"):T("st_classic"))+(rep.depth===1?" · "+T("st_deep"):"");
   if(NETW)$("netArch").textContent=NETW.arch+" · "+NETW.params+" parametre · tanh → sigmoid";
   lastTerms=rep.query.toLowerCase().split(/[^a-zçğıöşü0-9]+/i).filter(s=>s.length>2);
-  rep.results.sort((a,b)=>mkey(b)-mkey(a));
-  const dmax=Math.max.apply(null,rep.results.map(mkey).concat([0.001]));
+  const results=rep.results.filter(r=>r&&isSafeHttpUrl(r.url));
+  results.sort((a,b)=>mkey(b)-mkey(a));
+  const dmax=Math.max.apply(null,results.map(mkey).concat([0.001]));
   const off=rep.sources.length===1&&rep.sources[0]==="çevrimdışı-yedek";
-  let h="<h2>"+rep.results.length+" "+T("m_results")+" · <span>"+esc(rep.query)+"</span></h2><div id='rmeta'>"
+  let h="<h2>"+results.length+" "+T("m_results")+" · <span>"+esc(rep.query)+"</span></h2><div id='rmeta'>"
     +"<button id='testBtn'>"+T("m_test")+"</button>"
     +"<span class='modeseg'><button data-m='klasik' class='"+(MODE==="klasik"?"on":"")+"'>"+T("mode_klasik")+"</button><button data-m='noral' class='"+(MODE==="noral"?"on":"")+"'>"+T("mode_noral")+"</button></span>"
     +rep.sources.map(s=>"<span class='src'>"+esc(s)+"</span>").join("")
@@ -392,7 +398,7 @@ window.__noralPush=function(rep){
     +"<div class='step done'><b>"+T("p_score")+"</b>"+T("p_score_sub")+"</div>"
     +"<div class='step done'><b>"+T("p_rank")+"</b>"+T("p_rank_sub")+"</div></div>";
   if(off)h+="<div id='offline'>"+T("off_title")+"</div>";
-  h+=rep.results.map((r,i)=>{
+  h+=results.map((r,i)=>{
     const w=Math.max(3,Math.round(mkey(r)/dmax*100));
     return "<div class='card' data-i='"+i+"' style='animation-delay:"+(i*0.05)+"s'><div class='row'><div class='rank'>"+(i+1)+"</div><div style='flex:1;min-width:0'>"
     +"<h3><a href='#' data-u=\""+esc(r.url)+"\">"+hl(r.title)+"</a></h3>"
@@ -407,25 +413,25 @@ window.__noralPush=function(rep){
     +"</div></div></div>"}).join("");
   res.innerHTML=h;
   res.querySelectorAll("[data-u]").forEach(a=>a.onclick=e=>{e.preventDefault();e.stopPropagation();
-    const card=a.closest(".card"), i=card?+card.getAttribute("data-i"):0, r=rep.results[i];
-    if(r)sendClick(r,rep.results.slice(0,i));
+    const card=a.closest(".card"), i=card?+card.getAttribute("data-i"):0, r=results[i];
+    if(r)sendClick(r,results.slice(0,i));
     window.__noralOpen(a.getAttribute("data-u"))});
   res.querySelectorAll("[data-b]").forEach(b=>b.onclick=e=>{e.stopPropagation();
-    const r=rep.results[+b.getAttribute("data-b")];if(!r)return;
+    const r=results[+b.getAttribute("data-b")];if(!r||!isSafeHttpUrl(r.url)){blockUnsafeNav();return}
     const m=getMarks();if(!m.some(k=>k.u===r.url))m.unshift({t:r.title,u:r.url,s:r.source});
     setMarks(m);renderMarks();try{$("stxt").textContent=T("marked")}catch(_){}});
   $("testBtn").onclick=()=>{try{window.ipc.postMessage(JSON.stringify({cmd:"testmode"}))}catch(e){}};
   res.querySelectorAll("[data-c]").forEach(b=>b.onclick=e=>{e.stopPropagation();
-    const r=rep.results[+b.getAttribute("data-c")];
+    const r=results[+b.getAttribute("data-c")];
     if(r)copyText(r.title+"\n"+r.url+"\n"+(r.snippet||""))});
   res.querySelectorAll(".modeseg button").forEach(b=>b.onclick=()=>{MODE=b.getAttribute("data-m");
     try{localStorage.setItem("noral_mode",MODE)}catch(e){}
     if(LASTREP)window.__noralPush(LASTREP)});
-  res.querySelectorAll(".card").forEach(c=>{const i=+c.getAttribute("data-i");const r=rep.results[i];
+  res.querySelectorAll(".card").forEach(c=>{const i=+c.getAttribute("data-i");const r=results[i];
     c.onmouseenter=()=>{if(PINNED==null)drawNet(r)};
     c.onclick=()=>{PINNED=i;drawNet(r)};
   });
-  if(rep.results[0]&&PINNED==null)drawNet(rep.results[0]);
+  if(results[0]&&PINNED==null)drawNet(results[0]);
 };
 /* ---- sağ panel: ağı çiz (girdi → gizli2 birleşik izdüşüm + çıkış) ---- */
 function drawNet(r){
@@ -520,6 +526,7 @@ window.__noralAgentResult=function(d){AGBUSY=false;if(!d)return;
   if(AGHIST.length>24)AGHIST=AGHIST.slice(-24);
   if(d.need_key){GATESKIP=false;$("gate").classList.remove("hidden")}};
 window.__noralOpen=function(u){if(!u)return;u=String(u).trim();if(!u)return;
+  if(!isSafeNavUrl(u)){blockUnsafeNav();return}
   let t=curTab();if(!t||t.url!=="about:blank")t=addTab();
   openUrl(u);try{f1.focus()}catch(e){}};
 /* ---- giriş kapısı ---- */
@@ -582,11 +589,11 @@ $("biggo").onclick=()=>{const v=$("bigq").value.trim();if(v)doResearch(v)};
 $("bigq").addEventListener("keydown",e=>{if(e.key==="Enter")$("biggo").click()});
 $("back").onclick=navBack;
 $("fwd").onclick=navFwd;
-$("rel").onclick=()=>{const t=curTab();if(t&&t.url!=="about:blank"&&S.view!=="research"){f1.src=t.url;if(S.split)f2.src=t.url}};
+$("rel").onclick=()=>{const t=curTab();if(t&&t.url!=="about:blank"&&S.view!=="research"){if(!isSafeNavUrl(t.url)){blockUnsafeNav();return}f1.src=t.url;if(S.split)f2.src=t.url}};
 $("home").onclick=goHome;
 $("newtab").onclick=()=>addTab();
 $("splitBtn").onclick=e=>{S.split=!S.split;e.currentTarget.classList.toggle("off",!S.split);
-  $("wrap2").classList.toggle("hidden",!S.split);if(S.split)f2.src=f1.src};
+  $("wrap2").classList.toggle("hidden",!S.split);if(S.split){if(isSafeNavUrl(f1.src))f2.src=f1.src;else blockUnsafeNav()}};
 document.addEventListener("keydown",e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();addr.focus();addr.select()}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="l"){e.preventDefault();addr.focus();addr.select()}
@@ -628,7 +635,7 @@ gate_h:"NIM anahtarı <span>gerekli</span>",gate_p:"Ajan modu (araştırma + OSI
 gate_ph:"nvapi-...",gate_go:"Kaydet ve başla",gate_skip:"şimdilik atla",
 neural_h:"NÖRAL <span>AĞ</span> · CANLI",neural_leg:"<i style=\"background:#8b5cf6\"></i>pozitif ağırlık &nbsp;<i style=\"background:#22d3ee\"></i>negatif ağırlık<br>parlaklık = aktivasyon · kalınlık = |ağırlık| · bu bir LLM değil, sıralayıcı MLP",
 neural_sel:"Sonucun üstüne gel — aktivasyonları gör.",
-copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi"},
+copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi",blocked_scheme:"engellendi: güvensiz şema"},
 en:{brand_sub:"research browser",tabhead:"TABS",newtab:"+ New tab",marks:"BOOKMARKS",mark_empty:"no bookmarks yet — add with ★ on cards",
 keysave:"Save",key_ph:"API key",key_check:"checking keys…",key_on:"on",key_off:"all off — key required",key_saved:"saved",
 t_back:"Back",t_fwd:"Forward",t_rel:"Reload",t_home:"Home",t_split:"Split view (Ctrl+\\)",addr_ph:"URL or research query — Enter",
@@ -652,7 +659,7 @@ gate_h:"NIM key <span>required</span>",gate_p:"Agent mode (research + OSINT) run
 gate_ph:"nvapi-...",gate_go:"Save and start",gate_skip:"skip for now",
 neural_h:"NEURAL <span>NET</span> · LIVE",neural_leg:"<i style=\"background:#8b5cf6\"></i>positive weight &nbsp;<i style=\"background:#22d3ee\"></i>negative weight<br>brightness = activation · width = |weight| · not an LLM, a ranking MLP",
 neural_sel:"Hover a result — see activations.",
-copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed"}};
+copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed",blocked_scheme:"blocked: unsafe URL scheme"}};
 let LANG="tr";
 try{const l=localStorage.getItem("noral_lang");
   if(l==="tr"||l==="en")LANG=l;
@@ -660,17 +667,17 @@ try{const l=localStorage.getItem("noral_lang");
 }catch(e){}
 function T(k){return (STR[LANG]&&STR[LANG][k]!==undefined)?STR[LANG][k]:(STR.tr[k]!==undefined?STR.tr[k]:k)}
 /* ---------- yer imleri + son aramalar ---------- */
-function getMarks(){try{return JSON.parse(localStorage.getItem("noral_marks")||"[]")}catch(e){return[]}}
-function setMarks(m){try{localStorage.setItem("noral_marks",JSON.stringify(m.slice(0,100)))}catch(e){}}
+function getMarks(){try{const a=JSON.parse(localStorage.getItem("noral_marks")||"[]");return Array.isArray(a)?a.filter(k=>k&&typeof k==="object"&&isSafeHttpUrl(k.u)):[]}catch(e){return[]}}
+function setMarks(m){try{const safe=Array.isArray(m)?m.filter(k=>k&&typeof k==="object"&&isSafeHttpUrl(k.u)):[];localStorage.setItem("noral_marks",JSON.stringify(safe.slice(0,100)))}catch(e){}}
 function renderMarks(){const box=$("marks");if(!box)return;box.innerHTML="";
   const m=getMarks();
   if(!m.length){const d=document.createElement("div");d.className="markempty";d.textContent=T("mark_empty");box.appendChild(d);return}
-  m.forEach((k,i)=>{const d=document.createElement("div");d.className="mark";d.title=k.u;
+  m.forEach((k,i)=>{if(!k||!isSafeHttpUrl(k.u))return;const d=document.createElement("div");d.className="mark";d.title=k.u;
     const s=document.createElement("span");s.textContent=k.t||k.u;d.appendChild(s);
     const x=document.createElement("button");x.className="x";x.textContent="✕";
     x.onclick=e=>{e.stopPropagation();const a=getMarks();a.splice(i,1);setMarks(a);renderMarks();
       try{$("stxt").textContent=T("unmarked")}catch(_){}};
-    d.appendChild(x);d.onclick=()=>window.__noralOpen(k.u);box.appendChild(d)});}
+    d.appendChild(x);d.onclick=()=>{if(isSafeHttpUrl(k.u))window.__noralOpen(k.u);else blockUnsafeNav()};box.appendChild(d)});}
 function getRecent(){try{return JSON.parse(localStorage.getItem("noral_recent")||"[]")}catch(e){return[]}}
 function pushRecent(q){q=String(q||"").trim();if(!q)return;
   try{const r=getRecent().filter(x=>x!==q);r.unshift(q);localStorage.setItem("noral_recent",JSON.stringify(r.slice(0,8)))}catch(e){}

@@ -94,7 +94,11 @@ fn has_key(service: &str) -> bool {
 
 /// Sekme URL izni: yalnızca http/https/about:blank açılır (javascript:/data:/vbscript: engelli).
 fn url_izinli(u: &str) -> bool {
-    let l = u.trim().to_lowercase();
+    let s = u.trim();
+    if s.is_empty() || s.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let l = s.to_ascii_lowercase();
     l.starts_with("http://") || l.starts_with("https://") || l == "about:blank"
 }
 
@@ -918,11 +922,12 @@ fn main() {
                     merge(h_m, n_m, "Mojeek-H", "harvest-mojeek");
                     let was_cached = false;
                     let offline = cands.is_empty();
-                    let cands = if offline {
+                    let mut cands = if offline {
                         research::mock_candidates(&query)
                     } else {
                         cands
                     };
+                    cands.retain(|c| url_izinli(&c.url));
                     let mut srcs = sources;
                     if offline {
                         srcs = vec!["çevrimdışı-yedek".to_string()];
