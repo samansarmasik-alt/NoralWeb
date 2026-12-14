@@ -24,6 +24,9 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;
 ::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:#26314a;border-radius:8px;border:2px solid var(--bg)}
 button{font:inherit;color:inherit}
 :is(button,a,input,select,textarea,[tabindex]):focus-visible{outline:2px solid var(--acc2);outline-offset:2px}
+.skip-link{position:fixed;left:-9999px;top:8px;z-index:100;background:#0d1424;color:var(--txt);border:2px solid var(--acc2);border-radius:10px;padding:8px 14px;font-weight:700;text-decoration:none}
+.skip-link:focus-visible{left:8px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 /* ---------- sidebar ---------- */
 #side{width:248px;flex:none;background:var(--panel);backdrop-filter:blur(18px);border-right:1px solid var(--line);
   display:flex;flex-direction:column;padding:14px 12px;gap:12px;z-index:2}
@@ -236,6 +239,7 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 </style>
 </head>
 <body>
+<a id="skip" class="skip-link" href="#content">İçeriğe atla</a>
 <aside id="side">
   <div id="brand">
     <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
@@ -252,12 +256,12 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
   <button id="newtab">+ Yeni sekme</button>
   <div id="tabhead" style="margin-top:2px"><span id="markhead">YER İMLERİ</span></div>
   <div id="marks"></div>
-  <div id="status"><span class="dot"></span><span id="stxt">motor hazır · mlp-12-48-28-1</span></div>
-  <div id="keys"><div id="keyrow"><select id="keysvc" aria-label="API sağlayıcı"><option value="apinex">Apinex</option><option value="nim">NIM</option><option value="brave">Brave</option><option value="exa">Exa</option><option value="tavily">Tavily</option><option value="serper">Serper</option><option value="langsearch">LangSearch</option></select><input id="bravekey" type="password" placeholder="API anahtarı" aria-label="API anahtarı" autocomplete="off"><button type="button" id="keysave">Kaydet</button></div><div id="keystat">anahtarlar denetleniyor…</div></div>
+  <div id="status"><span class="dot"></span><span id="stxt" role="status" aria-live="polite" aria-atomic="true">motor hazır · mlp-12-48-28-1</span></div>
+  <div id="keys"><div id="keyrow"><select id="keysvc" aria-label="API sağlayıcı"><option value="apinex">Apinex</option><option value="nim">NIM</option><option value="brave">Brave</option><option value="exa">Exa</option><option value="tavily">Tavily</option><option value="serper">Serper</option><option value="langsearch">LangSearch</option></select><input id="bravekey" type="password" placeholder="API anahtarı" aria-label="API anahtarı" autocomplete="off"><button type="button" id="keysave">Kaydet</button></div><div id="keystat" role="status" aria-live="polite" aria-atomic="true">anahtarlar denetleniyor…</div></div>
 </aside>
 <div id="sideBackdrop" aria-hidden="true"></div>
 <div id="main">
-  <div id="bar">
+  <header id="bar">
     <button type="button" class="navbtn" id="sideToggle" aria-controls="side" aria-expanded="true" title="Kenar çubuğunu aç/kapat" aria-label="Kenar çubuğunu aç/kapat"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg></button>
     <button type="button" class="navbtn" id="back" title="Geri">←</button>
     <button type="button" class="navbtn" id="fwd" title="İleri">→</button>
@@ -271,7 +275,8 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
     <button type="button" class="navbtn navbtn--text" id="agentBtn" title="Agentic ajan (NIM)">AJAN</button>
     <button type="button" class="navbtn navbtn--text" id="netBtn" title="Nöral ağ paneli">N-AĞ</button>
     <button type="button" class="navbtn navbtn--text" id="langBtn" title="Dil / Language">TR</button>
-  </div>
+  </header>
+  <main id="content" tabindex="-1">
   <div id="views">
     <div class="viewwrap" id="wrap1">
       <div id="start">
@@ -294,15 +299,17 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
   </div>
   <div id="research"></div>
   <div id="agent">
+    <h1 id="agentTitle" class="sr-only">Ajan Sohbeti</h1>
     <div id="agentbar">
       <span class="modeseg" id="agmodes"><button data-m="arastirma" class="on">Araştırma</button><button data-m="osint">OSINT</button></span>
       <span class="pill">nemotron-3-super · agentic</span>
     </div>
-    <div id="amsgs"></div>
+    <div id="amsgs" role="log" aria-live="polite" aria-relevant="additions"></div>
     <div id="ainput"><input id="amsg" placeholder="Ajana sor — webde arar, sayfa okur, sekme açar" aria-label="Ajana sor" autocomplete="off" spellcheck="false"><button type="button" id="asend">Sor</button></div>
   </div>
-  <aside id="neural" class="hidden">
-    <h3>NÖRAL <span>AĞ</span> · CANLI</h3>
+  </main>
+  <aside id="neural" class="hidden" inert aria-labelledby="neuralTitle">
+    <h2 id="neuralTitle">NÖRAL <span>AĞ</span> · CANLI</h2>
     <div class="sub" id="netArch">mlp-12-48-28-1 · 2025 parametre · tanh,tanh → sigmoid</div>
     <div id="netsvg"></div>
     <div class="sel" id="netsel">Sonucun üstüne gel — aktivasyonları gör.</div>
@@ -573,10 +580,10 @@ window.__noralTest=function(d){
     +"<span class='pill'>"+esc(T("test_probe_pill"))+" "+(tr.passed||"?")+"/"+d.probes.length+"</span>"
     +"<button id='testBtn' onclick='window.__noralPush(LASTREP)'>"+T("test_back")+"</button></div>"
     +"<p style='color:var(--dim);font-size:13px;max-width:640px'>"+T("test_p1")+"</p>"
-    +"<div class='ptable-wrap'><table class='ptable'><tr><th>"+esc(T("th_probe"))+"</th><th>"+esc(T("th_inputs"))+"</th><th>"+esc(T("th_output"))+"</th><th>"+esc(T("th_expect"))+"</th><th></th></tr>"
+    +"<div class='ptable-wrap'><table class='ptable'><thead><tr><th scope='col'>"+esc(T("th_probe"))+"</th><th scope='col'>"+esc(T("th_inputs"))+"</th><th scope='col'>"+esc(T("th_output"))+"</th><th scope='col'>"+esc(T("th_expect"))+"</th><th scope='col'>"+esc(T("test_status"))+"</th></tr></thead><tbody>"
     +d.probes.map(p=>"<tr><td"+trAttr+"><b>"+esc(p.name)+"</b></td><td style='font-variant-numeric:tabular-nums'>["+p.feats.map(f=>f.toFixed(2)).join(", ")+"]</td>"
       +"<td><b>"+p.output.toFixed(3)+"</b></td><td"+trAttr+" style='color:var(--dim)'>"+esc(p.expect)+"</td>"
-      +"<td class='"+(p.pass?"pass":"fail")+"'>"+(p.pass?"PASS":"FAIL")+"</td></tr>").join("")+"</table></div>";
+      +"<td class='"+(p.pass?"pass":"fail")+"'>"+(p.pass?"PASS":"FAIL")+"</td></tr>").join("")+"</tbody></table></div>";
   res.innerHTML=h;
 };
 $("netBtn").onclick=()=>$("neural").classList.toggle("hidden");
@@ -847,6 +854,8 @@ function renderRecent(){const box=$("recent");if(!box)return;box.innerHTML="";
     c.onclick=()=>doResearch(q);box.appendChild(c)});}
 function applyLang(){
   document.documentElement.lang=LANG;
+  $("skip").textContent=LANG==="tr"?"Ana içeriğe atla":"Skip to main content";
+  const at=$("agentTitle");if(at)at.textContent=T("ag_title");
   $("langBtn").textContent=LANG==="tr"?"TR":"EN";
   $("brand").querySelector("small").textContent=T("brand_sub");
   const th=$("tabhead").childNodes;for(const n of th){if(n.nodeType===3){n.textContent=T("tabhead")+" ";break}}
@@ -877,7 +886,7 @@ function applyLang(){
   $("hint").innerHTML=T("hint");
   const am=document.querySelectorAll("#agmodes button");if(am[0])am[0].textContent=T("ag_ar");if(am[1])am[1].textContent=T("ag_os");
   $("amsg").placeholder=T("ag_ph");$("amsg").setAttribute("aria-label",T("ag_ph"));$("asend").textContent=T("ag_send");
-  const nh=document.querySelector("#neural h3");if(nh)nh.innerHTML=T("neural_h");
+  const nh=$("neuralTitle");if(nh)nh.innerHTML=T("neural_h");
   const nl=document.querySelector("#neural .legend");if(nl)nl.innerHTML=T("neural_leg");
   const nsel=$("netsel");if(nsel&&!nsel.dataset.live)nsel.textContent=T("neural_sel");
   renderStatus();
