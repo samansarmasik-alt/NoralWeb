@@ -534,7 +534,7 @@ fn run_agent(
                         serde_json::json!({"error": "deneysel hasat kapalı — ayarlardan aç"}).to_string()
                     } else {
                         let u = tc.args.get("url").and_then(|x| x.as_str()).unwrap_or("");
-                        if !(u.starts_with("http://") || u.starts_with("https://")) {
+                        if fetch::validate_public_url(u).is_err() {
                             serde_json::json!({"error": "geçersiz url"}).to_string()
                         } else {
                             let id = NEXT_HARVEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1011,6 +1011,10 @@ fn main() {
             }
             // Deneysel hasatçı: gizli pencerede gerçek tarayıcıyla aç.
             Event::UserEvent(UserEvent::HarvestReq { id, url, tx }) => {
+                if fetch::validate_public_url(&url).is_err() {
+                    let _ = tx.send("{\"error\":\"geçersiz url\"}".to_string());
+                    return;
+                }
                 if harvest_slots.len() >= 3 {
                     let _ = tx.send("{\"error\":\"hasat yoğunluğu\"}".to_string());
                     return;
@@ -1036,6 +1040,7 @@ fn main() {
                 };
                 let view = match WebViewBuilder::new()
                     .with_url(&url)
+                    .with_navigation_handler(|nav_url| fetch::validate_public_url(&nav_url).is_ok())
                     .with_initialization_script(&init)
                     .with_ipc_handler(move |req: wry::http::Request<String>| {
                         let body = req.body().clone();
