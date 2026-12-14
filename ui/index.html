@@ -316,7 +316,7 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 "use strict";
 const $=id=>document.getElementById(id);
 const S={tabs:[],seq:1,split:false,view:"start"};
-let NETW=null,PINNED=null,LASTREP=null,LASTNET=null,LASTKEYS=null,KEY_SAVING=false;
+let NETW=null,PINNED=null,LASTREP=null,LASTNET=null,NET_DIRTY=false,NET_CACHE=null,NET_SVG=null,LASTKEYS=null,KEY_SAVING=false;
 let DEPTH=1;
 let APX=1;
 let HST=false;
@@ -467,49 +467,161 @@ window.__noralPush=function(rep){
     try{localStorage.setItem("noral_mode",MODE)}catch(e){}
     if(LASTREP)window.__noralPush(LASTREP)});
   res.querySelectorAll(".card").forEach(c=>{const i=+c.getAttribute("data-i");const r=rep.results[i];
-    c.onmouseenter=()=>{if(PINNED==null)drawNet(r)};
-    c.onclick=()=>{PINNED=i;drawNet(r)};
+    c.onmouseenter=()=>{if(PINNED==null){LASTNET=r;drawNet(r)}};
+    c.onclick=()=>{PINNED=i;LASTNET=r;drawNet(r)};
   });
-  if(rep.results[0]&&PINNED==null)drawNet(rep.results[0]);
+  if(rep.results[0]&&PINNED==null){LASTNET=rep.results[0];drawNet(rep.results[0])}
 };
 /* ---- sağ panel: ağı çiz (girdi → gizli2 birleşik izdüşüm + çıkış) ---- */
-function drawNet(r){
-  if(!NETW||!r)return;
-  LASTNET=r;
-  const fn=T("featn");
-  const nin=r.feats.length, nh=r.hidden.length;
-  const H1=NETW.w1.length/nin, nk=NETW.w2.length/nh;
+const SVG_NS="http://www.w3.org/2000/svg";
+function isNetHidden(){
+  const p=$("neural");
+  return !p||p.classList.contains("hidden");
+}
+function getNetCache(netw,nin,nh){
+  if(NET_CACHE&&NET_CACHE.netw===netw&&NET_CACHE.nin===nin&&NET_CACHE.nh===nh)return NET_CACHE;
+  const H1=netw.w1.length/nin, nk=netw.w2.length/nh;
+  // Birleşik ağırlık: E = w1·w2 (iki katman tek bakışta)
+  let mx1=0.0001;
+  const E=new Float64Array(nin*nh);
+  for(let i=0;i<nin;i++){
+    const iOff=i*H1, eOff=i*nh;
+    for(let j=0;j<nh;j++){
+      let s=0;
+      for(let k=0;k<nk;k++)s+=netw.w1[iOff+k]*netw.w2[k*nh+j];
+      E[eOff+j]=s;
+      const a=Math.abs(s);
+      if(a>mx1)mx1=a;
+    }
+  }
+  let mx2=0.0001;
+  for(let j=0;j<netw.w3.length;j++){const a=Math.abs(netw.w3[j]);if(a>mx2)mx2=a}
+  const e1Norm=new Float64Array(nin*nh);
+  for(let idx=0;idx<E.length;idx++)e1Norm[idx]=Math.abs(E[idx])/mx1;
+  const e2Norm=new Float64Array(nh);
+  for(let j=0;j<nh;j++)e2Norm[j]=Math.abs(netw.w3[j])/mx2;
+  NET_CACHE={netw,nin,nh,E,mx1,mx2,e1Norm,e2Norm};
+  return NET_CACHE;
+}
+function svgEl(tag,attrs){
+  const el=document.createElementNS(SVG_NS,tag);
+  if(attrs)for(const k in attrs)el.setAttribute(k,attrs[k]);
+  return el;
+}
+function buildNetSvg(nin,nh){
   const rowH=Math.max(14,Math.min(36,640/Math.max(nin,nh)));
   const W=296,H=110+Math.max(nin,nh)*rowH;
   const X0=60,X1=172,X2=266;
   const span=H-90, y0=i=>45+i*(nin>1?span/(nin-1):0), y1=h=>45+h*(nh>1?span/(nh-1):0), yo=H/2;
-  // Birleşik ağırlık: E = w1·w2 (iki katman tek bakışta)
-  let mx1=0.0001;const E=[];
-  for(let i=0;i<nin;i++){E.push([]);for(let j=0;j<nh;j++){let s=0;
-    for(let k=0;k<nk;k++)s+=NETW.w1[i*H1+k]*NETW.w2[k*nh+j];
-    E[i].push(s);mx1=Math.max(mx1,Math.abs(s))}}
-  let mx2=0.0001;NETW.w3.forEach(w=>{mx2=Math.max(mx2,Math.abs(w))});
-  let s="";
-  for(let i=0;i<nin;i++)for(let j=0;j<nh;j++){const w=E[i][j];
-    s+="<line x1='"+X0+"' y1='"+y0(i)+"' x2='"+X1+"' y2='"+y1(j)+"' stroke='"+(w>0?"#8b5cf6":"#22d3ee")
-      +"' stroke-width='"+(0.5+2.2*Math.abs(w)/mx1).toFixed(2)+"' opacity='"+(0.06+0.55*r.feats[i]*Math.abs(w)/mx1).toFixed(2)+"'/>"}
-  for(let j=0;j<nh;j++){const w=NETW.w3[j],a=(r.hidden[j]+1)/2;
-    s+="<line x1='"+X1+"' y1='"+y1(j)+"' x2='"+X2+"' y2='"+yo+"' stroke='"+(w>0?"#8b5cf6":"#22d3ee")
-      +"' stroke-width='"+(0.5+2.2*Math.abs(w)/mx2).toFixed(2)+"' opacity='"+(0.06+0.6*a*Math.abs(w)/mx2).toFixed(2)+"'/>"}
-  for(let i=0;i<nin;i++){const a=r.feats[i];
-    s+="<circle cx='"+X0+"' cy='"+y0(i)+"' r='"+(7+4*a).toFixed(1)+"' fill='#8b5cf6' opacity='"+(0.3+0.7*a).toFixed(2)+"'/>"
-      +"<text x='"+(X0-16)+"' y='"+(y0(i)+3.5)+"' fill='#8b96ab' font-size='8.5' text-anchor='end'>"+esc((Array.isArray(fn)&&fn[i])||("g"+i))+"</text>"
-      +"<text x='"+(X0+14)+"' y='"+(y0(i)+3.5)+"' fill='#e9eff8' font-size='8.5'>"+a.toFixed(2)+"</text>"}
-  for(let j=0;j<nh;j++){const a=(r.hidden[j]+1)/2;
-    s+="<circle cx='"+X1+"' cy='"+y1(j)+"' r='"+(5.5+4*a).toFixed(1)+"' fill='#22d3ee' opacity='"+(0.25+0.75*a).toFixed(2)+"'/>"}
-  const o=r.detail.neural;
-  s+="<circle cx='"+X2+"' cy='"+yo+"' r='"+(10+6*o).toFixed(1)+"' fill='url(#ng)'/>"
-    +"<text x='"+X2+"' y='"+(yo+32)+"' fill='#e9eff8' font-size='13' font-weight='800' text-anchor='middle'>"+o.toFixed(2)+"</text>"
-    +"<text x='"+X2+"' y='"+(yo+46)+"' fill='#8b96ab' font-size='9' text-anchor='middle'>"+esc(T("net_score"))+"</text>";
-  $("netsvg").innerHTML="<svg viewBox='0 0 "+W+" "+H+"'><defs><linearGradient id='ng' x1='0' y1='0' x2='1' y2='1'>"
-    +"<stop stop-color='#8b5cf6'/><stop offset='1' stop-color='#22d3ee'/></linearGradient></defs>"+s+"</svg>";
-  $("netsel").textContent="→ "+r.title.slice(0,60);
-  $("netsel").dataset.live="1";
+  const svg=svgEl("svg",{viewBox:"0 0 "+W+" "+H});
+  const defs=svgEl("defs");
+  const grad=svgEl("linearGradient",{id:"ng",x1:"0",y1:"0",x2:"1",y2:"1"});
+  grad.appendChild(svgEl("stop",{"stop-color":"#8b5cf6"}));
+  grad.appendChild(svgEl("stop",{offset:"1","stop-color":"#22d3ee"}));
+  defs.appendChild(grad);
+  svg.appendChild(defs);
+  const e1Lines=new Array(nin*nh);
+  for(let i=0;i<nin;i++){
+    const yi=String(y0(i));
+    for(let j=0;j<nh;j++){
+      const ln=svgEl("line",{x1:String(X0),y1:yi,x2:String(X1),y2:String(y1(j))});
+      e1Lines[i*nh+j]=ln;
+      svg.appendChild(ln);
+    }
+  }
+  const e2Lines=new Array(nh);
+  const yoStr=String(yo);
+  for(let j=0;j<nh;j++){
+    const ln=svgEl("line",{x1:String(X1),y1:String(y1(j)),x2:String(X2),y2:yoStr});
+    e2Lines[j]=ln;
+    svg.appendChild(ln);
+  }
+  const inCircles=new Array(nin),inLabels=new Array(nin),inVals=new Array(nin);
+  for(let i=0;i<nin;i++){
+    const yi=y0(i);
+    const c=svgEl("circle",{cx:String(X0),cy:String(yi),fill:"#8b5cf6"});
+    const lbl=svgEl("text",{x:String(X0-16),y:String(yi+3.5),fill:"#8b96ab","font-size":"8.5","text-anchor":"end"});
+    const val=svgEl("text",{x:String(X0+14),y:String(yi+3.5),fill:"#e9eff8","font-size":"8.5"});
+    const lblTxt=document.createTextNode(""),valTxt=document.createTextNode("");
+    lbl.appendChild(lblTxt);val.appendChild(valTxt);
+    inCircles[i]=c;inLabels[i]=lblTxt;inVals[i]=valTxt;
+    svg.appendChild(c);svg.appendChild(lbl);svg.appendChild(val);
+  }
+  const hidCircles=new Array(nh);
+  for(let j=0;j<nh;j++){
+    const c=svgEl("circle",{cx:String(X1),cy:String(y1(j)),fill:"#22d3ee"});
+    hidCircles[j]=c;
+    svg.appendChild(c);
+  }
+  const outCircle=svgEl("circle",{cx:String(X2),cy:yoStr,fill:"url(#ng)"});
+  const outValEl=svgEl("text",{x:String(X2),y:String(yo+32),fill:"#e9eff8","font-size":"13","font-weight":"800","text-anchor":"middle"});
+  const outLabelEl=svgEl("text",{x:String(X2),y:String(yo+46),fill:"#8b96ab","font-size":"9","text-anchor":"middle"});
+  const outVal=document.createTextNode(""),outLabel=document.createTextNode("");
+  outValEl.appendChild(outVal);outLabelEl.appendChild(outLabel);
+  svg.appendChild(outCircle);svg.appendChild(outValEl);svg.appendChild(outLabelEl);
+  $("netsvg").replaceChildren(svg);
+  return {svg,nin,nh,e1Lines,e2Lines,inCircles,inLabels,inVals,hidCircles,outCircle,outVal,outLabel,netw:null,lang:null,res:null};
+}
+function drawNet(r){
+  if(!NETW||!r)return;
+  LASTNET=r;
+  if(isNetHidden()){NET_DIRTY=true;return}
+  const nin=r.feats.length, nh=r.hidden.length;
+  const cache=getNetCache(NETW,nin,nh);
+  const hostEl=$("netsvg");
+  let needWeights=false,needLabels=false,needValues=false;
+  if(!NET_SVG||NET_SVG.nin!==nin||NET_SVG.nh!==nh||NET_SVG.svg.parentNode!==hostEl){
+    NET_SVG=buildNetSvg(nin,nh);
+    needWeights=true;needLabels=true;needValues=true;
+  }
+  if(needWeights||NET_SVG.netw!==NETW){
+    const E=cache.E, e1Norm=cache.e1Norm, e2Norm=cache.e2Norm;
+    for(let idx=0;idx<NET_SVG.e1Lines.length;idx++){
+      const ln=NET_SVG.e1Lines[idx];
+      ln.setAttribute("stroke",E[idx]>0?"#8b5cf6":"#22d3ee");
+      ln.setAttribute("stroke-width",(0.5+2.2*e1Norm[idx]).toFixed(2));
+    }
+    for(let j=0;j<nh;j++){
+      const ln=NET_SVG.e2Lines[j];
+      ln.setAttribute("stroke",NETW.w3[j]>0?"#8b5cf6":"#22d3ee");
+      ln.setAttribute("stroke-width",(0.5+2.2*e2Norm[j]).toFixed(2));
+    }
+    NET_SVG.netw=NETW;
+    needValues=true;
+  }
+  if(needLabels||NET_SVG.lang!==LANG){
+    const fn=T("featn");
+    for(let i=0;i<nin;i++){
+      NET_SVG.inLabels[i].data=(Array.isArray(fn)&&fn[i])||("g"+i);
+    }
+    NET_SVG.outLabel.data=T("net_score");
+    NET_SVG.lang=LANG;
+  }
+  if(needValues||NET_SVG.res!==r){
+    const e1Norm=cache.e1Norm, e2Norm=cache.e2Norm;
+    for(let i=0;i<nin;i++){
+      const a=r.feats[i], base=i*nh;
+      for(let j=0;j<nh;j++){
+        NET_SVG.e1Lines[base+j].setAttribute("opacity",(0.06+0.55*a*e1Norm[base+j]).toFixed(2));
+      }
+      NET_SVG.inCircles[i].setAttribute("r",(7+4*a).toFixed(1));
+      NET_SVG.inCircles[i].setAttribute("opacity",(0.3+0.7*a).toFixed(2));
+      NET_SVG.inVals[i].data=a.toFixed(2);
+    }
+    for(let j=0;j<nh;j++){
+      const a=(r.hidden[j]+1)/2;
+      NET_SVG.e2Lines[j].setAttribute("opacity",(0.06+0.6*a*e2Norm[j]).toFixed(2));
+      NET_SVG.hidCircles[j].setAttribute("r",(5.5+4*a).toFixed(1));
+      NET_SVG.hidCircles[j].setAttribute("opacity",(0.25+0.75*a).toFixed(2));
+    }
+    const o=r.detail.neural;
+    NET_SVG.outCircle.setAttribute("r",(10+6*o).toFixed(1));
+    NET_SVG.outVal.data=o.toFixed(2);
+    $("netsel").textContent="→ "+r.title.slice(0,60);
+    $("netsel").dataset.live="1";
+    NET_SVG.res=r;
+  }
+  NET_DIRTY=false;
 }
 /* ---- test modu ---- */
 window.__noralTest=function(d){
@@ -532,7 +644,10 @@ window.__noralTest=function(d){
       +"<td class='"+(p.pass?"pass":"fail")+"'>"+(p.pass?"PASS":"FAIL")+"</td></tr>").join("")+"</table></div>";
   res.innerHTML=h;
 };
-$("netBtn").onclick=()=>$("neural").classList.toggle("hidden");
+$("netBtn").onclick=()=>{
+  const hidden=$("neural").classList.toggle("hidden");
+  if(!hidden&&LASTNET&&NETW)drawNet(LASTNET);
+};
 $("agentBtn").onclick=()=>setView("agent");
 /* ---- ajan sohbet ---- */
 let AGMODE="arastirma",AGHIST=[],AGBUSY=false,GATESKIP=false;
