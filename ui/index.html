@@ -15,15 +15,18 @@
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
-body{background:var(--bg);color:var(--txt);font:14px/1.5 var(--font);display:flex;overflow:hidden}
+body{background:var(--bg);color:var(--txt);font:14px/1.5 var(--font);display:flex;overflow-x:hidden}
 body::before{content:"";position:fixed;inset:0;pointer-events:none;
   background:radial-gradient(900px 480px at 12% -8%,rgba(139,92,246,.14),transparent 60%),
              radial-gradient(800px 420px at 88% 108%,rgba(34,211,238,.10),transparent 60%);}
 ::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:#26314a;border-radius:8px;border:2px solid var(--bg)}
 button{font:inherit;color:inherit}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--acc2);outline-offset:2px}
 /* ---------- sidebar ---------- */
 #side{width:248px;flex:none;background:var(--panel);backdrop-filter:blur(18px);border-right:1px solid var(--line);
   display:flex;flex-direction:column;padding:14px 12px;gap:12px;z-index:2}
+body.side-collapsed #side{display:none}
+#sideBackdrop{display:none;position:fixed;inset:0;z-index:35;background:rgba(3,6,12,.6);backdrop-filter:blur(4px)}
 #brand{display:flex;align-items:center;gap:10px;padding:2px 6px}
 #brand svg{filter:drop-shadow(0 0 10px rgba(139,92,246,.55))}
 #brand b{font-size:15px;letter-spacing:.14em}
@@ -40,7 +43,7 @@ button{font:inherit;color:inherit}
 .tab .tt{min-width:0;flex:1}
 .tab .tt div{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tab .tt small{display:block;font-size:10.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tab .x{flex:none;border:0;background:none;color:var(--dim);cursor:pointer;font-size:13px;padding:2px 5px;border-radius:6px;opacity:0}
+.tab .x{flex:none;border:0;background:none;color:var(--dim);cursor:pointer;font-size:13px;min-width:24px;min-height:24px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;opacity:0}
 .tab:hover .x{opacity:1}.tab .x:hover{color:#ff7b7b;background:rgba(255,80,80,.1)}
 #newtab{background:transparent;border:1px dashed var(--line2);color:var(--dim);border-radius:11px;padding:9px;cursor:pointer;transition:.18s}
 #newtab:hover{color:var(--txt);border-color:var(--acc1)}
@@ -56,7 +59,7 @@ button{font:inherit;color:inherit}
 /* ---------- ajan ---------- */
 #agent{display:none;flex:1;flex-direction:column;min-height:0;max-width:860px;width:100%;margin:0 auto;padding:18px 22px}
 #agent.show{display:flex}
-#agentbar{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+#agentbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
 #amsgs{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding:6px 2px}
 .bubble{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 15px;font-size:13.5px;max-width:100%;word-wrap:break-word}
 .bubble.user{background:linear-gradient(#141c2e,#141c2e) padding-box,var(--grad) border-box;border:1px solid transparent;align-self:flex-end;max-width:85%}
@@ -65,7 +68,7 @@ button{font:inherit;color:inherit}
 .bubble .steps{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
 .stepchip{font-size:10.5px;border:1px solid var(--line2);border-radius:12px;padding:2px 9px;color:var(--acc2);background:rgba(34,211,238,.05)}
 #ainput{display:flex;gap:8px;padding-top:12px}
-#amsg{flex:1;background:rgba(255,255,255,.045);border:1px solid var(--line);border-radius:12px;color:var(--txt);font:inherit;font-size:14px;padding:11px 14px;outline:none}
+#amsg{flex:1;min-width:0;background:rgba(255,255,255,.045);border:1px solid var(--line);border-radius:12px;color:var(--txt);font:inherit;font-size:14px;padding:11px 14px;outline:none}
 #amsg:focus{border-color:var(--acc1)}
 #asend{background:var(--grad);border:0;border-radius:11px;color:#fff;font-weight:700;padding:10px 22px;cursor:pointer}
 /* ---------- giriş kapısı ---------- */
@@ -81,34 +84,37 @@ button{font:inherit;color:inherit}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--grad);box-shadow:0 0 8px rgba(139,92,246,.8);animation:pulse 2.4s infinite}
 @keyframes pulse{50%{opacity:.45}}
 /* ---------- main ---------- */
-#main{flex:1;display:flex;flex-direction:column;min-width:0;z-index:1}
-#bar{display:flex;gap:8px;padding:12px 16px;align-items:center;border-bottom:1px solid var(--line);background:rgba(7,11,18,.6);backdrop-filter:blur(14px)}
-.navbtn{width:34px;height:34px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line);
+#main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;overflow-y:auto;z-index:1}
+#bar{flex:none;position:relative;z-index:6;display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;align-items:center;border-bottom:1px solid var(--line);background:rgba(7,11,18,.6);backdrop-filter:blur(14px)}
+.navbtn{width:34px;height:34px;min-width:34px;min-height:34px;flex-shrink:0;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line);
   cursor:pointer;font-size:15px;display:flex;align-items:center;justify-content:center;transition:.16s;color:var(--dim)}
 .navbtn:hover{color:var(--txt);border-color:var(--line2)}
-#omnibox{flex:1;display:flex;align-items:center;gap:9px;background:rgba(255,255,255,.045);border:1px solid var(--line);
+.navbtn--text{width:auto;min-width:34px;height:auto;min-height:34px;padding:0 12px;white-space:nowrap;flex-shrink:0;font-size:12px;font-weight:800}
+#netBtn{border:1px solid transparent;background:linear-gradient(#0d1424,#0d1424) padding-box,var(--grad) border-box}
+#omnibox{flex:1 1 220px;min-width:0;display:flex;align-items:center;gap:9px;background:rgba(255,255,255,.045);border:1px solid var(--line);
   border-radius:12px;padding:0 8px 0 13px;transition:.18s}
 #omnibox:focus-within{border:1px solid transparent;background:linear-gradient(#0d1424,#0d1424) padding-box,var(--grad) border-box;box-shadow:0 0 0 3px rgba(139,92,246,.15)}
 #nbadge{flex:none;font-size:10px;font-weight:800;letter-spacing:.06em;background:var(--grad);border-radius:7px;padding:3px 7px;color:#fff}
-#addr{flex:1;background:none;border:0;outline:0;color:var(--txt);font:inherit;padding:9px 0}
+#addr{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--txt);font:inherit;padding:9px 0}
 #addr::placeholder{color:var(--dim)}
-#splitBtn.off{opacity:.45}
+#splitBtn.off,#hstBtn.off{opacity:.45}
 /* ---------- views ---------- */
 #views{flex:1;display:flex;min-height:0;position:relative}
 .viewwrap{flex:1;display:flex;flex-direction:column;min-width:0}
 .viewwrap+.viewwrap{border-left:1px solid var(--line)}
 iframe{flex:1;width:100%;border:0;background:#fff}
 /* start page */
-#start{flex:1;overflow-y:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:40px;text-align:center}
+#start{flex:1;overflow-y:auto;display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:18px;padding:40px;text-align:center}
+#start>*{flex-shrink:0}
 #start .logo{filter:drop-shadow(0 0 26px rgba(139,92,246,.5))}
 #start h1{font-size:34px;font-weight:800;letter-spacing:.01em}
 #start h1 span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 #start p{color:var(--dim);max-width:520px}
-#bigsearch{display:flex;align-items:center;gap:10px;width:min(560px,90%);background:rgba(255,255,255,.05);
+#bigsearch{display:flex;align-items:center;gap:10px;width:min(560px,100%);background:rgba(255,255,255,.05);
   border:1px solid var(--line2);border-radius:16px;padding:6px 6px 6px 18px}
 #bigsearch:focus-within{border:1px solid transparent;background:linear-gradient(#0d1424,#0d1424) padding-box,var(--grad) border-box}
-#bigsearch input{flex:1;background:none;border:0;outline:0;color:var(--txt);font-size:15px;padding:10px 0}
-#bigsearch button{background:var(--grad);border:0;border-radius:11px;color:#fff;font-weight:700;padding:11px 22px;cursor:pointer}
+#bigsearch input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--txt);font-size:15px;padding:10px 0}
+#bigsearch button{flex-shrink:0;background:var(--grad);border:0;border-radius:11px;color:#fff;font-weight:700;padding:11px 22px;cursor:pointer}
 .chips{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
 .chip{font-size:11.5px;color:var(--dim);border:1px solid var(--line);border-radius:20px;padding:5px 12px;background:rgba(255,255,255,.025)}
 .chip b{color:var(--txt)}
@@ -121,8 +127,8 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 #research h2 span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 #rmeta{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 16px;align-items:center;font-size:12px;color:var(--dim)}
 .src{border:1px solid var(--line2);border-radius:16px;padding:3px 11px;background:rgba(34,211,238,.07)}
-#pipe{display:flex;gap:0;margin-bottom:20px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:rgba(255,255,255,.02)}
-.step{flex:1;padding:10px 12px;font-size:12px;color:var(--dim);border-left:1px solid var(--line);position:relative}
+#pipe{display:flex;flex-wrap:wrap;gap:0;margin-bottom:20px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:rgba(255,255,255,.02)}
+.step{flex:1 1 160px;min-width:0;padding:10px 12px;font-size:12px;color:var(--dim);border-left:1px solid var(--line);position:relative}
 .step:first-child{border-left:0}
 .step b{display:block;color:var(--txt);font-size:12.5px}
 .step.done b::after{content:" ✓";color:#34d399}
@@ -146,7 +152,7 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
   border-radius:10px;padding:7px 9px;margin-bottom:6px;cursor:pointer;font-size:12px;min-width:0}
 .mark:hover{border-color:var(--line2)}
 .mark span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mark .x{flex:none;border:0;background:none;color:var(--dim);cursor:pointer;font-size:12px;padding:1px 5px;border-radius:6px;opacity:0}
+.mark .x{flex:none;border:0;background:none;color:var(--dim);cursor:pointer;font-size:12px;min-width:24px;min-height:24px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;opacity:0}
 .mark:hover .x{opacity:1}.mark .x:hover{color:#ff7b7b;background:rgba(255,80,80,.1)}
 .markempty{font-size:11px;color:var(--dim);padding:2px 8px}
 #recent{margin-top:2px}
@@ -157,7 +163,7 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 .detail{display:flex;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--dim);align-items:center}
 .detail b{color:var(--txt);font-variant-numeric:tabular-nums}
 .srcchip{font-size:10.5px;font-weight:700;letter-spacing:.04em;border:1px solid var(--line2);border-radius:12px;padding:2px 9px;color:var(--acc2)}
-.actions{margin-left:auto;display:flex;gap:7px}
+.actions{margin-left:auto;display:flex;gap:7px;flex-wrap:wrap}
 .actions button{font-size:12px;border-radius:9px;padding:6px 13px;cursor:pointer;border:1px solid var(--line2);background:rgba(255,255,255,.04);transition:.15s}
 .actions button:hover{border-color:var(--acc1)}
 .actions button.go{background:var(--grad);border:0;color:#fff;font-weight:700}
@@ -165,10 +171,10 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 @keyframes sh{to{background-position:-200% 0}}
 .skel i{display:block;height:12px;border-radius:6px;background:rgba(255,255,255,.07);margin:8px 0}
 #offline{border:1px solid rgba(251,191,36,.4);background:rgba(251,191,36,.06);border-radius:var(--r);padding:16px;margin-bottom:14px;font-size:13px}
-#hint{padding:8px 18px;color:var(--dim);font-size:11.5px;border-top:1px solid var(--line);background:rgba(7,11,18,.6)}
+#hint{flex:none;padding:8px 18px;color:var(--dim);font-size:11.5px;border-top:1px solid var(--line);background:rgba(7,11,18,.6);overflow-wrap:break-word}
 .hidden{display:none!important}
 /* ---------- nöral sağ panel ---------- */
-#neural{position:fixed;top:59px;right:0;bottom:29px;width:328px;z-index:5;background:rgba(11,17,28,.94);
+#neural{position:fixed;top:59px;right:0;bottom:29px;width:min(328px,100vw);max-width:100vw;z-index:5;background:rgba(11,17,28,.94);
   backdrop-filter:blur(20px);border-left:1px solid var(--line2);padding:16px;overflow-y:auto;
   box-shadow:-18px 0 50px rgba(0,0,0,.5);transition:transform .25s ease}
 #neural.hidden{display:block!important;transform:translateX(105%)}
@@ -180,7 +186,8 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 #neural .legend{font-size:10.5px;color:var(--dim);margin-top:8px;line-height:1.7}
 #neural .legend i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:5px}
 /* ---------- test modu ---------- */
-.ptable{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:12px}
+.ptable-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin-top:12px}
+.ptable{width:100%;border-collapse:collapse;font-size:12.5px}
 .ptable th{text-align:left;color:var(--dim);font-weight:600;font-size:11px;padding:7px 9px;border-bottom:1px solid var(--line2)}
 .ptable td{padding:8px 9px;border-bottom:1px solid var(--line);vertical-align:top}
 .ptable tr:hover td{background:rgba(255,255,255,.02)}
@@ -189,11 +196,35 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 #testBtn{font-size:12px;border-radius:9px;padding:7px 14px;cursor:pointer;border:1px solid transparent;cursor:pointer;
   background:linear-gradient(#141c2e,#141c2e) padding-box,var(--grad) border-box;color:#fff;font-weight:700}
 #testBtn:hover{filter:brightness(1.2)}
-.modeseg{display:inline-flex;border:1px solid var(--line2);border-radius:10px;overflow:hidden}
-.modeseg button{background:transparent;border:0;color:var(--dim);font-size:12px;padding:6px 14px;cursor:pointer}
+.modeseg{display:inline-flex;flex-shrink:0;max-width:100%;border:1px solid var(--line2);border-radius:10px;overflow:hidden}
+.modeseg button{background:transparent;border:0;color:var(--dim);font-size:12px;padding:6px 9px;min-height:32px;white-space:nowrap;cursor:pointer}
 .modeseg button.on{background:var(--grad);color:#fff;font-weight:700}
 .copybtn{font-size:11px;border-radius:8px;padding:5px 11px;cursor:pointer;border:1px solid var(--line2);background:rgba(255,255,255,.04);transition:.15s}
 .copybtn:hover{border-color:var(--acc1)}
+@media (min-width:1100px){
+  #omnibox{flex:1 1 120px}
+}
+@media (max-width:900px){
+  #side{position:fixed;top:0;left:0;bottom:0;width:min(280px,85vw);z-index:40;background:var(--panel-solid);
+    transform:translateX(-105%);visibility:hidden;transition:transform .22s ease,visibility .22s ease;box-shadow:18px 0 50px rgba(0,0,0,.55)}
+  body.side-collapsed #side{display:flex}
+  body.side-open #side{transform:translateX(0);visibility:visible}
+  body.side-open #sideBackdrop{display:block}
+  #start{justify-content:flex-start;padding:22px 16px}
+  #start h1{font-size:26px}
+  #research{padding:16px 14px}
+  #agent{padding:14px 12px}
+  #hint{padding:8px 12px}
+}
+@media (max-width:640px){
+  #pipe{flex-direction:column}
+  .step{flex:0 0 auto;border-left:0;border-top:1px solid var(--line)}
+  .step:first-child{border-top:0}
+  .modeseg button{padding:6px 8px}
+}
+@media (max-height:560px){
+  #start{justify-content:flex-start;padding:20px 16px}
+}
 </style>
 </head>
 <body>
@@ -216,20 +247,22 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
   <div id="status"><span class="dot"></span><span id="stxt">motor hazır · mlp-12-48-28-1</span></div>
   <div id="keys"><div id="keyrow"><select id="keysvc"><option value="apinex">Apinex</option><option value="nim">NIM</option><option value="brave">Brave</option><option value="exa">Exa</option><option value="tavily">Tavily</option><option value="serper">Serper</option><option value="langsearch">LangSearch</option></select><input id="bravekey" type="password" placeholder="API anahtarı" autocomplete="off"><button id="keysave">Kaydet</button></div><div id="keystat">anahtarlar denetleniyor…</div></div>
 </aside>
+<div id="sideBackdrop" aria-hidden="true"></div>
 <div id="main">
   <div id="bar">
-    <button class="navbtn" id="back" title="Geri">←</button>
-    <button class="navbtn" id="fwd" title="İleri">→</button>
-    <button class="navbtn" id="rel" title="Yenile">⟳</button>
-    <button class="navbtn" id="home" title="Başlangıç">⌂</button>
+    <button type="button" class="navbtn" id="sideToggle" aria-controls="side" aria-expanded="true" title="Kenar çubuğunu aç/kapat" aria-label="Kenar çubuğunu aç/kapat"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg></button>
+    <button type="button" class="navbtn" id="back" title="Geri">←</button>
+    <button type="button" class="navbtn" id="fwd" title="İleri">→</button>
+    <button type="button" class="navbtn" id="rel" title="Yenile">⟳</button>
+    <button type="button" class="navbtn" id="home" title="Başlangıç">⌂</button>
     <div id="omnibox"><span id="nbadge">N</span><input id="addr" placeholder="URL veya araştırma sorgusu — Enter" spellcheck="false" autocomplete="off"></div>
-    <button class="navbtn off" id="splitBtn" title="Split view (Ctrl+\)">⫿</button>
-    <span class="modeseg" id="deepSeg" title="Tarama derinliği"><button data-d="0">Hızlı</button><button data-d="1" class="on">Derin</button></span>
-    <span class="modeseg" id="apxSeg" title="Apinex web indeksi"><button data-a="2">$Herzaman</button><button data-a="1" class="on">$Zayıfken</button><button data-a="0">$Kapalı</button></span>
-    <button class="navbtn off" id="hstBtn" title="Deneysel hasatçı: gizli gerçek-tarayıcıyla ekran verisi çeker (bot duvarlarını aşar)">HASAT</button>
-    <button class="navbtn" id="agentBtn" title="Agentic ajan (NIM)" style="width:auto;padding:0 12px;font-size:12px;font-weight:800">AJAN</button>
-     <button class="navbtn" id="netBtn" title="Nöral ağ paneli" style="width:auto;padding:0 12px;font-size:12px;font-weight:800;border:1px solid transparent;background:linear-gradient(#0d1424,#0d1424) padding-box,var(--grad) border-box">N-AĞ</button>
-    <button class="navbtn" id="langBtn" title="Dil / Language" style="width:auto;padding:0 12px;font-size:12px;font-weight:800">TR</button>
+    <button type="button" class="navbtn off" id="splitBtn" title="Split view (Ctrl+\)">⫿</button>
+    <span class="modeseg" id="deepSeg" title="Tarama derinliği"><button type="button" data-d="0">Hızlı</button><button type="button" data-d="1" class="on">Derin</button></span>
+    <span class="modeseg" id="apxSeg" title="Apinex web indeksi"><button type="button" data-a="2">$Herzaman</button><button type="button" data-a="1" class="on">$Zayıfken</button><button type="button" data-a="0">$Kapalı</button></span>
+    <button type="button" class="navbtn navbtn--text off" id="hstBtn" title="Deneysel hasatçı: gizli gerçek-tarayıcıyla ekran verisi çeker (bot duvarlarını aşar)">HASAT</button>
+    <button type="button" class="navbtn navbtn--text" id="agentBtn" title="Agentic ajan (NIM)">AJAN</button>
+    <button type="button" class="navbtn navbtn--text" id="netBtn" title="Nöral ağ paneli">N-AĞ</button>
+    <button type="button" class="navbtn navbtn--text" id="langBtn" title="Dil / Language">TR</button>
   </div>
   <div id="views">
     <div class="viewwrap" id="wrap1">
@@ -478,10 +511,10 @@ window.__noralTest=function(d){
     +"<span class='pill'>prob "+(tr.passed||"?")+"/"+d.probes.length+"</span>"
     +"<button id='testBtn' onclick='window.__noralPush(LASTREP)'>"+T("test_back")+"</button></div>"
     +"<p style='color:var(--dim);font-size:13px;max-width:640px'>"+T("test_p1")+"</p>"
-    +"<table class='ptable'><tr><th>Prob</th><th>Girdiler [bm25, cos, auth, başlık, kısa, snip, sayfa, derin, tam, soyad, tümü, nick]</th><th>Çıktı</th><th>Beklenti</th><th></th></tr>"
+    +"<div class='ptable-wrap'><table class='ptable'><tr><th>Prob</th><th>Girdiler [bm25, cos, auth, başlık, kısa, snip, sayfa, derin, tam, soyad, tümü, nick]</th><th>Çıktı</th><th>Beklenti</th><th></th></tr>"
     +d.probes.map(p=>"<tr><td><b>"+esc(p.name)+"</b></td><td style='font-variant-numeric:tabular-nums'>["+p.feats.map(f=>f.toFixed(2)).join(", ")+"]</td>"
       +"<td><b>"+p.output.toFixed(3)+"</b></td><td style='color:var(--dim)'>"+esc(p.expect)+"</td>"
-      +"<td class='"+(p.pass?"pass":"fail")+"'>"+(p.pass?"PASS":"FAIL")+"</td></tr>").join("")+"</table>";
+      +"<td class='"+(p.pass?"pass":"fail")+"'>"+(p.pass?"PASS":"FAIL")+"</td></tr>").join("")+"</table></div>";
   res.innerHTML=h;
 };
 $("netBtn").onclick=()=>$("neural").classList.toggle("hidden");
@@ -587,7 +620,46 @@ $("home").onclick=goHome;
 $("newtab").onclick=()=>addTab();
 $("splitBtn").onclick=e=>{S.split=!S.split;e.currentTarget.classList.toggle("off",!S.split);
   $("wrap2").classList.toggle("hidden",!S.split);if(S.split)f2.src=f1.src};
+/* ---- kenar çubuğu / çekmece ---- */
+const narrowMQ=window.matchMedia("(max-width: 900px)");
+function syncSideState(){
+  const side=$("side"),btn=$("sideToggle");
+  if(!side||!btn)return;
+  if(narrowMQ.matches){
+    const open=document.body.classList.contains("side-open");
+    btn.setAttribute("aria-expanded",String(open));
+    side.setAttribute("aria-hidden",String(!open));
+    side.inert=!open;
+  }else{
+    document.body.classList.remove("side-open");
+    const open=!document.body.classList.contains("side-collapsed");
+    btn.setAttribute("aria-expanded",String(open));
+    side.setAttribute("aria-hidden",String(!open));
+    side.inert=!open;
+  }
+}
+function closeSideDrawer(returnFocus){
+  if(!document.body.classList.contains("side-open"))return;
+  document.body.classList.remove("side-open");
+  syncSideState();
+  if(returnFocus){try{$("sideToggle").focus()}catch(e){}}
+}
+$("sideToggle").onclick=()=>{
+  if(narrowMQ.matches){
+    document.body.classList.toggle("side-open");
+  }else{
+    document.body.classList.toggle("side-collapsed");
+  }
+  syncSideState();
+};
+$("sideBackdrop").onclick=()=>closeSideDrawer(true);
+if(narrowMQ.addEventListener)narrowMQ.addEventListener("change",()=>{
+  if(narrowMQ.matches)document.body.classList.remove("side-open");
+  syncSideState();
+});
+syncSideState();
 document.addEventListener("keydown",e=>{
+  if(e.key==="Escape"&&narrowMQ.matches&&document.body.classList.contains("side-open")){e.preventDefault();closeSideDrawer(true);return}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();addr.focus();addr.select()}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="l"){e.preventDefault();addr.focus();addr.select()}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="t"){e.preventDefault();addTab()}
@@ -607,7 +679,7 @@ document.querySelectorAll("#agmodes button").forEach(x=>x.classList.toggle("on",
 const STR={
 tr:{brand_sub:"araştırma tarayıcısı",tabhead:"SEKMELER",newtab:"+ Yeni sekme",marks:"YER İMLERİ",mark_empty:"henüz im yok — karttaki ★ ile ekle",
 keysave:"Kaydet",key_ph:"API anahtarı",key_check:"anahtarlar denetleniyor…",key_on:"açık",key_off:"hepsi kapalı — anahtar gerekli",key_saved:"kaydedildi",
-t_back:"Geri",t_fwd:"İleri",t_rel:"Yenile",t_home:"Başlangıç",t_split:"Split view (Ctrl+\\)",addr_ph:"URL veya araştırma sorgusu — Enter",
+t_side:"Kenar çubuğunu aç/kapat",t_back:"Geri",t_fwd:"İleri",t_rel:"Yenile",t_home:"Başlangıç",t_split:"Split view (Ctrl+\\)",addr_ph:"URL veya araştırma sorgusu — Enter",
 hizli:"Hızlı",derin:"Derin",apx2:"$Herzaman",apx1:"$Zayıfken",apx0:"$Kapalı",hst:"HASAT",
 hst_t:"Deneysel hasatçı: gizli gerçek-tarayıcıyla ekran verisi çeker (bot duvarlarını aşar)",agent:"AJAN",agent_t:"Agentic ajan (NIM)",net:"N-AĞ",net_t:"Nöral ağ paneli",
 start_h1:"Nöral <span>araştırma</span> motoru hazır",
@@ -631,7 +703,7 @@ neural_sel:"Sonucun üstüne gel — aktivasyonları gör.",
 copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi"},
 en:{brand_sub:"research browser",tabhead:"TABS",newtab:"+ New tab",marks:"BOOKMARKS",mark_empty:"no bookmarks yet — add with ★ on cards",
 keysave:"Save",key_ph:"API key",key_check:"checking keys…",key_on:"on",key_off:"all off — key required",key_saved:"saved",
-t_back:"Back",t_fwd:"Forward",t_rel:"Reload",t_home:"Home",t_split:"Split view (Ctrl+\\)",addr_ph:"URL or research query — Enter",
+t_side:"Toggle sidebar",t_back:"Back",t_fwd:"Forward",t_rel:"Reload",t_home:"Home",t_split:"Split view (Ctrl+\\)",addr_ph:"URL or research query — Enter",
 hizli:"Fast",derin:"Deep",apx2:"$Always",apx1:"$IfWeak",apx0:"$Off",hst:"HARVEST",
 hst_t:"Experimental harvester: pulls rendered data with a hidden real browser (beats bot walls)",agent:"AGENT",agent_t:"Agentic agent (NIM)",net:"N-NET",net_t:"Neural net panel",
 start_h1:"Neural <span>research</span> engine ready",
@@ -687,8 +759,13 @@ function applyLang(){
   $("newtab").textContent=T("newtab");
   $("keysave").textContent=T("keysave");
   $("bravekey").placeholder=T("key_ph");
-  $("back").title=T("t_back");$("fwd").title=T("t_fwd");$("rel").title=T("t_rel");$("home").title=T("t_home");
-  $("splitBtn").title=T("t_split");$("hstBtn").title=T("hst_t");$("agentBtn").title=T("agent_t");$("netBtn").title=T("net_t");
+  $("sideToggle").title=T("t_side");$("sideToggle").setAttribute("aria-label",T("t_side"));
+  $("back").title=T("t_back");$("back").setAttribute("aria-label",T("t_back"));
+  $("fwd").title=T("t_fwd");$("fwd").setAttribute("aria-label",T("t_fwd"));
+  $("rel").title=T("t_rel");$("rel").setAttribute("aria-label",T("t_rel"));
+  $("home").title=T("t_home");$("home").setAttribute("aria-label",T("t_home"));
+  $("splitBtn").title=T("t_split");$("splitBtn").setAttribute("aria-label",T("t_split"));
+  $("hstBtn").title=T("hst_t");$("agentBtn").title=T("agent_t");$("netBtn").title=T("net_t");
   $("addr").placeholder=T("addr_ph");
   const ds=document.querySelectorAll("#deepSeg button");if(ds[0])ds[0].textContent=T("hizli");if(ds[1])ds[1].textContent=T("derin");
   const as2=document.querySelectorAll("#apxSeg button");if(as2[0])as2[0].textContent=T("apx2");if(as2[1])as2[1].textContent=T("apx1");if(as2[2])as2[2].textContent=T("apx0");
