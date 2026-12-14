@@ -11,34 +11,80 @@ pub const NIM_BASE: &str = "https://integrate.api.nvidia.com/v1";
 pub const DEFAULT_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b";
 pub const MAX_STEPS: usize = 8;
 
+/// Dizini sahip-özel izinlerle oluşturur (Unix'te 0700) ve mevcut izinleri sıkılaştırır.
+pub fn ensure_secure_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    Ok(())
+}
+
 /// Platform veri dizini: Windows'ta %APPDATA%/NoralWeb, Linux'ta $HOME/.config/NoralWeb.
-pub fn appdata_dir() -> std::path::PathBuf {
+/// Ortam değişkeni yoksa paylaşılan geçici dizine düşmez (None döner).
+pub fn appdata_dir() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        std::env::var("APPDATA")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir())
-            .join("NoralWeb")
+        let taban = std::env::var("APPDATA")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)?;
+        Some(taban.join("NoralWeb"))
     }
     #[cfg(not(target_os = "windows"))]
     {
-        // Linux'ta APPDATA yoktur; XDG karşılığı $HOME/.config/NoralWeb (yoksa oluşturmayı dene, hata yut).
+        // Linux/macOS'ta APPDATA yoktur; XDG karşılığı $HOME/.config/NoralWeb.
         let taban = std::env::var("HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir());
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)?;
         let dizin = taban.join(".config").join("NoralWeb");
-        let _ = std::fs::create_dir_all(&dizin);
-        dizin
+        let _ = ensure_secure_dir(&dizin);
+        Some(dizin)
     }
 }
 
-pub fn nim_key_path() -> std::path::PathBuf {
-    appdata_dir().join("nim-key.txt")
+pub fn nim_key_path() -> Option<std::path::PathBuf> {
+    appdata_dir().map(|d| d.join("nim-key.txt"))
+}
+
+/// API anahtarını sahip-özel izinlerle yazar (Unix'te üst dizin 0700, dosya 0600).
+#[allow(dead_code)]
+pub fn write_key_file(path: &std::path::Path, key: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            ensure_secure_dir(parent)?;
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(key.as_bytes())
 }
 
 /// Anahtarı dış depodan okur.
 pub fn nim_key() -> Option<String> {
-    let k = std::fs::read_to_string(nim_key_path()).ok()?.trim().to_string();
+    let k = std::fs::read_to_string(nim_key_path()?).ok()?.trim().to_string();
     if k.is_empty() {
         None
     } else {
@@ -331,5 +377,143 @@ mod tests {
     fn hata_yaniti() {
         let txt = r#"{"error":{"message":"kota bitti"}}"#;
         assert!(parse_reply(txt).is_err());
+    }
+
+    #[cfg(unix)]
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(unix)]
+    struct EnvRestore {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    #[cfg(unix)]
+    impl EnvRestore {
+        fn set(key: &'static str, val: Option<&std::ffi::OsStr>) -> Self {
+            let prev = std::env::var_os(key);
+            match val {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+            Self { key, prev }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn unique_test_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "noralweb-test-{}-{}-{}",
+            tag,
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn appdata_dir_sets_0700_and_tightens_existing() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let base = unique_test_dir("appdata-0700");
+        let home = base.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let _home_restore = EnvRestore::set("HOME", Some(home.as_os_str()));
+
+        let dir = appdata_dir().expect("appdata_dir should return Some when HOME is set");
+        assert_eq!(dir, home.join(".config").join("NoralWeb"));
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "new config dir must be 0700, got {:o}", mode);
+
+        // Widen permissions to 0755 and verify appdata_dir tightens them back to 0700.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let dir2 = appdata_dir().expect("appdata_dir should still return Some");
+        assert_eq!(dir2, dir);
+        let tightened = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            tightened, 0o700,
+            "existing config dir must be tightened to 0700, got {:o}",
+            tightened
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn appdata_dir_no_temp_fallback_when_home_unset() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let base = unique_test_dir("appdata-no-home");
+        let tmp_sub = base.join("tmp");
+        std::fs::create_dir_all(&tmp_sub).unwrap();
+        let _tmp_restore = EnvRestore::set("TMPDIR", Some(tmp_sub.as_os_str()));
+        let _home_restore = EnvRestore::set("HOME", None);
+
+        assert!(appdata_dir().is_none(), "appdata_dir must return None when HOME is unset");
+        assert!(nim_key_path().is_none(), "nim_key_path must return None when HOME is unset");
+        assert!(nim_key().is_none(), "nim_key must return None when HOME is unset");
+        assert!(
+            !tmp_sub.join(".config").join("NoralWeb").exists(),
+            "must not create .config/NoralWeb in TMPDIR"
+        );
+
+        // Also check empty HOME="".
+        std::env::set_var("HOME", "");
+        assert!(appdata_dir().is_none(), "appdata_dir must return None when HOME is empty");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_key_file_sets_0600_and_tightens_existing() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = unique_test_dir("write-key-0600");
+        let new_dir = base.join("cfg").join("NoralWeb");
+        let key_file = new_dir.join("brave-key.txt");
+
+        write_key_file(&key_file, "secret-key-123").unwrap();
+        let dir_mode = std::fs::metadata(&new_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "parent dir must be 0700, got {:o}", dir_mode);
+        let file_mode = std::fs::metadata(&key_file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600, "new key file must be 0600, got {:o}", file_mode);
+        assert_eq!(std::fs::read_to_string(&key_file).unwrap(), "secret-key-123");
+
+        // Simulate a legacy 0644 key file and verify overwrite tightens it to 0600 and truncates.
+        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            std::fs::metadata(&key_file).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        write_key_file(&key_file, "new-key").unwrap();
+        let tightened = std::fs::metadata(&key_file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            tightened, 0o600,
+            "existing key file must be tightened to 0600, got {:o}",
+            tightened
+        );
+        assert_eq!(std::fs::read_to_string(&key_file).unwrap(), "new-key");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
