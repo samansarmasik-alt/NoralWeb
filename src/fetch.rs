@@ -228,26 +228,26 @@ pub fn enc(s: &str) -> String {
     o
 }
 
-fn dec(s: &str) -> String {
-    let mut o = String::with_capacity(s.len());
+pub fn dec(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
             if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
-                o.push((h * 16 + l) as char);
+                out.push(h * 16 + l);
                 i += 3;
                 continue;
             }
         }
         if b[i] == b'+' {
-            o.push(' ');
+            out.push(b' ');
         } else {
-            o.push(b[i] as char);
+            out.push(b[i]);
         }
         i += 1;
     }
-    o
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn hex(c: u8) -> Option<u8> {
@@ -8448,6 +8448,28 @@ mod tests {
         // Yapı tutmazsa sessiz dön.
         assert!(parse_seznam("<html><body>sonuç yok</body></html>").is_empty());
         assert!(parse_seznam("bu html değil").is_empty());
+    }
+
+    #[test]
+    fn dec_turkce_utf8() {
+        // Çok baytlı Türkçe UTF-8 karakterler bozulmadan çözülür.
+        assert_eq!(
+            dec("https%3A%2F%2Ftr.wikipedia.org%2Fwiki%2F%C4%B0stanbul_%C3%BCniversitesi_%C3%A7%C4%9F%C4%B1%C3%B6%C5%9F%C3%BC"),
+            "https://tr.wikipedia.org/wiki/İstanbul_üniversitesi_çğıöşü"
+        );
+        // Büyük Türkçe harfler + boşluk (+ ve %20).
+        assert_eq!(
+            dec("https%3A%2F%2Fornek.com%2F%C3%87%C4%9E%C4%B0%C3%96%C5%9E%C3%9C+arama%20testi"),
+            "https://ornek.com/ÇĞİÖŞÜ arama testi"
+        );
+        // Ham UTF-8 baytları ve percent-encoding karışık olduğunda da bozulmaz.
+        assert_eq!(
+            dec("https://ornek.com/türkçe/%C3%B6rnek+sayfa"),
+            "https://ornek.com/türkçe/örnek sayfa"
+        );
+        // Bozuk veya yarım % dizileri paniklemez.
+        assert_eq!(dec("a%2Zb%"), "a%2Zb%");
+        assert_eq!(dec("%C3"), "\u{FFFD}");
     }
 
     #[test]
