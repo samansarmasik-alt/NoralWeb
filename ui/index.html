@@ -45,14 +45,18 @@ button{font:inherit;color:inherit}
 #newtab{background:transparent;border:1px dashed var(--line2);color:var(--dim);border-radius:11px;padding:9px;cursor:pointer;transition:.18s}
 #newtab:hover{color:var(--txt);border-color:var(--acc1)}
 #status{font-size:11px;color:var(--dim);display:flex;align-items:center;gap:7px;padding:4px 8px}
-#keys{border-top:1px solid var(--line);padding-top:10px}
+#side #keys{border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:8px}
+.keyfield{display:flex;flex-direction:column;gap:4px}
+.keyfield label{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);padding-left:2px}
 #keyrow{display:flex;gap:6px}
-#keysvc{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;color:var(--txt);font-size:11.5px;padding:7px 4px;outline:none;max-width:82px}
+#keysvc{width:100%;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;color:var(--txt);font-size:11.5px;padding:7px 9px;outline:none}
+#keysvc:focus{border-color:var(--acc1)}
+#keysvc option{background:var(--panel-solid);color:var(--txt)}
 #bravekey{flex:1;min-width:0;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;color:var(--txt);font-size:11.5px;padding:7px 9px;outline:none}
 #bravekey:focus{border-color:var(--acc1)}
 #keysave{background:rgba(255,255,255,.05);border:1px solid var(--line2);border-radius:8px;font-size:11.5px;padding:7px 11px;cursor:pointer}
 #keysave:hover{border-color:var(--acc1)}
-#keystat{font-size:10.5px;color:var(--dim);padding:6px 8px 0}
+#keystat{font-size:10.5px;color:var(--dim);padding:2px 2px 0}
 /* ---------- ajan ---------- */
 #agent{display:none;flex:1;flex-direction:column;min-height:0;max-width:860px;width:100%;margin:0 auto;padding:18px 22px}
 #agent.show{display:flex}
@@ -74,7 +78,9 @@ button{font:inherit;color:inherit}
 #gatecard h2{font-size:19px;margin-bottom:8px}
 #gatecard h2 span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 #gatecard p{font-size:12.5px;color:var(--dim);margin-bottom:14px}
+#gatekeyLbl{display:block;text-align:left;font-size:11.5px;font-weight:600;letter-spacing:.04em;color:#cbd5e1;margin-bottom:6px}
 #gatekey{width:100%;background:rgba(255,255,255,.05);border:1px solid var(--line2);border-radius:10px;color:var(--txt);font-size:13px;padding:10px 12px;outline:none;margin-bottom:10px}
+#gatekey:focus{border-color:var(--acc1)}
 #gatego{width:100%;background:var(--grad);border:0;border-radius:10px;color:#fff;font-weight:700;padding:11px;cursor:pointer;font-size:14px}
 #gateskip{background:none;border:0;color:var(--dim);font-size:12px;margin-top:10px;cursor:pointer}
 #gateskip:hover{color:var(--txt)}
@@ -104,7 +110,9 @@ iframe{flex:1;width:100%;border:0;background:#fff}
 #start h1{font-size:34px;font-weight:800;letter-spacing:.01em}
 #start h1 span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 #start p{color:var(--dim);max-width:520px}
-#bigsearch{display:flex;align-items:center;gap:10px;width:min(560px,90%);background:rgba(255,255,255,.05);
+#bigsearchWrap{width:min(560px,90%);text-align:left}
+#bigqLbl{display:block;font-size:12px;font-weight:500;color:rgba(203,213,225,.85);padding-left:14px;margin-bottom:6px}
+#bigsearch{display:flex;align-items:center;gap:10px;width:100%;background:rgba(255,255,255,.05);
   border:1px solid var(--line2);border-radius:16px;padding:6px 6px 6px 18px}
 #bigsearch:focus-within{border:1px solid transparent;background:linear-gradient(#0d1424,#0d1424) padding-box,var(--grad) border-box}
 #bigsearch input{flex:1;background:none;border:0;outline:0;color:var(--txt);font-size:15px;padding:10px 0}
@@ -167,6 +175,7 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 #offline{border:1px solid rgba(251,191,36,.4);background:rgba(251,191,36,.06);border-radius:var(--r);padding:16px;margin-bottom:14px;font-size:13px}
 #hint{padding:8px 18px;color:var(--dim);font-size:11.5px;border-top:1px solid var(--line);background:rgba(7,11,18,.6)}
 .hidden{display:none!important}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 /* ---------- nöral sağ panel ---------- */
 #neural{position:fixed;top:59px;right:0;bottom:29px;width:328px;z-index:5;background:rgba(11,17,28,.94);
   backdrop-filter:blur(20px);border-left:1px solid var(--line2);padding:16px;overflow-y:auto;
@@ -199,7 +208,7 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 <body>
 <aside id="side">
   <div id="brand">
-    <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
+    <svg width="34" height="34" viewBox="0 0 34 34" fill="none" aria-hidden="true" focusable="false">
       <defs><linearGradient id="g" x1="0" y1="0" x2="34" y2="34"><stop stop-color="#8b5cf6"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
       <circle cx="8" cy="9" r="3.4" fill="url(#g)"/><circle cx="25" cy="7" r="2.6" fill="url(#g)" opacity=".8"/>
       <circle cx="17" cy="17" r="4" fill="url(#g)"/><circle cx="7" cy="26" r="2.6" fill="url(#g)" opacity=".8"/>
@@ -213,28 +222,32 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
   <button id="newtab">+ Yeni sekme</button>
   <div id="tabhead" style="margin-top:2px"><span id="markhead">YER İMLERİ</span></div>
   <div id="marks"></div>
-  <div id="status"><span class="dot"></span><span id="stxt">motor hazır · mlp-12-48-28-1</span></div>
-  <div id="keys"><div id="keyrow"><select id="keysvc"><option value="apinex">Apinex</option><option value="nim">NIM</option><option value="brave">Brave</option><option value="exa">Exa</option><option value="tavily">Tavily</option><option value="serper">Serper</option><option value="langsearch">LangSearch</option></select><input id="bravekey" type="password" placeholder="API anahtarı" autocomplete="off"><button id="keysave">Kaydet</button></div><div id="keystat">anahtarlar denetleniyor…</div></div>
+  <div id="status"><span class="dot" aria-hidden="true"></span><span id="stxt">motor hazır · mlp-12-48-28-1</span></div>
+  <div id="keys">
+    <div class="keyfield"><label id="keysvcLbl" for="keysvc">API SERVİSİ</label><select id="keysvc"><option value="apinex">Apinex</option><option value="nim">NIM</option><option value="brave">Brave</option><option value="exa">Exa</option><option value="tavily">Tavily</option><option value="serper">Serper</option><option value="langsearch">LangSearch</option></select></div>
+    <div class="keyfield"><label id="bravekeyLbl" for="bravekey">API ANAHTARI</label><div id="keyrow"><input id="bravekey" type="password" placeholder="API anahtarı" autocomplete="off"><button id="keysave">Kaydet</button></div></div>
+    <div id="keystat">anahtarlar denetleniyor…</div>
+  </div>
 </aside>
 <div id="main">
   <div id="bar">
-    <button class="navbtn" id="back" title="Geri">←</button>
-    <button class="navbtn" id="fwd" title="İleri">→</button>
-    <button class="navbtn" id="rel" title="Yenile">⟳</button>
-    <button class="navbtn" id="home" title="Başlangıç">⌂</button>
-    <div id="omnibox"><span id="nbadge">N</span><input id="addr" placeholder="URL veya araştırma sorgusu — Enter" spellcheck="false" autocomplete="off"></div>
-    <button class="navbtn off" id="splitBtn" title="Split view (Ctrl+\)">⫿</button>
-    <span class="modeseg" id="deepSeg" title="Tarama derinliği"><button data-d="0">Hızlı</button><button data-d="1" class="on">Derin</button></span>
-    <span class="modeseg" id="apxSeg" title="Apinex web indeksi"><button data-a="2">$Herzaman</button><button data-a="1" class="on">$Zayıfken</button><button data-a="0">$Kapalı</button></span>
-    <button class="navbtn off" id="hstBtn" title="Deneysel hasatçı: gizli gerçek-tarayıcıyla ekran verisi çeker (bot duvarlarını aşar)">HASAT</button>
-    <button class="navbtn" id="agentBtn" title="Agentic ajan (NIM)" style="width:auto;padding:0 12px;font-size:12px;font-weight:800">AJAN</button>
-     <button class="navbtn" id="netBtn" title="Nöral ağ paneli" style="width:auto;padding:0 12px;font-size:12px;font-weight:800;border:1px solid transparent;background:linear-gradient(#0d1424,#0d1424) padding-box,var(--grad) border-box">N-AĞ</button>
+    <button class="navbtn" id="back" title="Geri" aria-label="Geri" aria-disabled="true"><span aria-hidden="true">←</span></button>
+    <button class="navbtn" id="fwd" title="İleri" aria-label="İleri" aria-disabled="true"><span aria-hidden="true">→</span></button>
+    <button class="navbtn" id="rel" title="Yenile" aria-label="Yenile"><span aria-hidden="true">⟳</span></button>
+    <button class="navbtn" id="home" title="Başlangıç" aria-label="Başlangıç"><span aria-hidden="true">⌂</span></button>
+    <div id="omnibox"><span id="nbadge" aria-hidden="true">N</span><label class="sr-only" id="addrLbl" for="addr">Adres veya araştırma sorgusu</label><input id="addr" placeholder="URL veya araştırma sorgusu — Enter" spellcheck="false" autocomplete="off"></div>
+    <button class="navbtn off" id="splitBtn" title="Split view (Ctrl+\)" aria-label="Bölünmüş görünüm" aria-pressed="false"><span aria-hidden="true">⫿</span></button>
+    <span class="modeseg" id="deepSeg" role="group" aria-label="Tarama derinliği" title="Tarama derinliği"><button data-d="0" aria-pressed="false">Hızlı</button><button data-d="1" class="on" aria-pressed="true">Derin</button></span>
+    <span class="modeseg" id="apxSeg" role="group" aria-label="Apinex web indeksi" title="Apinex web indeksi"><button data-a="2" aria-pressed="false">$Herzaman</button><button data-a="1" class="on" aria-pressed="true">$Zayıfken</button><button data-a="0" aria-pressed="false">$Kapalı</button></span>
+    <button class="navbtn off" id="hstBtn" title="Deneysel hasatçı: gizli gerçek-tarayıcıyla ekran verisi çeker (bot duvarlarını aşar)" aria-pressed="false">HASAT</button>
+    <button class="navbtn" id="agentBtn" title="Agentic ajan (NIM)" aria-pressed="false" style="width:auto;padding:0 12px;font-size:12px;font-weight:800">AJAN</button>
+     <button class="navbtn" id="netBtn" title="Nöral ağ paneli" aria-expanded="false" aria-controls="neural" style="width:auto;padding:0 12px;font-size:12px;font-weight:800;border:1px solid transparent;background:linear-gradient(#0d1424,#0d1424) padding-box,var(--grad) border-box">N-AĞ</button>
     <button class="navbtn" id="langBtn" title="Dil / Language" style="width:auto;padding:0 12px;font-size:12px;font-weight:800">TR</button>
   </div>
   <div id="views">
     <div class="viewwrap" id="wrap1">
       <div id="start">
-        <svg class="logo" width="76" height="76" viewBox="0 0 34 34" fill="none">
+        <svg class="logo" width="76" height="76" viewBox="0 0 34 34" fill="none" aria-hidden="true" focusable="false">
           <circle cx="8" cy="9" r="3.4" fill="url(#g)"/><circle cx="25" cy="7" r="2.6" fill="url(#g)" opacity=".8"/>
           <circle cx="17" cy="17" r="4" fill="url(#g)"/><circle cx="7" cy="26" r="2.6" fill="url(#g)" opacity=".8"/>
           <circle cx="26" cy="25" r="3.4" fill="url(#g)"/>
@@ -242,23 +255,26 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
         </svg>
         <h1>Nöral <span>araştırma</span> motoru hazır</h1>
         <p>Üç kaynaktan canlı toplar, BM25 + kosinüs benzerliği + otorite ile skorlar, MMR ile çeşitlendirir. Her sonucun skor dökümünü kartta görürsün.</p>
-        <div id="bigsearch"><input id="bigq" placeholder="Ne araştırmak istiyorsun?" spellcheck="false" autocomplete="off"><button id="biggo">Ara</button></div>
+        <div id="bigsearchWrap">
+          <label id="bigqLbl" for="bigq">Araştırma sorgusu</label>
+          <div id="bigsearch"><input id="bigq" placeholder="Ne araştırmak istiyorsun?" spellcheck="false" autocomplete="off"><button id="biggo">Ara</button></div>
+        </div>
         <div class="chips"><span class="chip"><b>40+ kaynak</b> Wiki · GitHub · Stack · HN · npm</span><span class="chip"><b>Derin halka</b> sayfa-içi linkler</span><span class="chip"><b>MLP 12-48-28-1</b> nöral sıralayıcı</span></div>
         <div class="chips" id="recent"></div>
         <div id="keys"><kbd>Ctrl</kbd>+<kbd>K</kbd> adres çubuğu · <kbd>Ctrl</kbd>+<kbd>T</kbd> sekme · <kbd>Ctrl</kbd>+<kbd>\</kbd> split · <kbd>Esc</kbd> kapat</div>
       </div>
-      <iframe id="f1" class="hidden" src="about:blank"></iframe>
+      <iframe id="f1" class="hidden" src="about:blank" title="Birincil web görünümü"></iframe>
     </div>
-    <div class="viewwrap hidden" id="wrap2"><iframe id="f2" src="about:blank"></iframe></div>
+    <div class="viewwrap hidden" id="wrap2"><iframe id="f2" src="about:blank" title="Bölünmüş web görünümü"></iframe></div>
   </div>
   <div id="research"></div>
   <div id="agent">
     <div id="agentbar">
-      <span class="modeseg" id="agmodes"><button data-m="arastirma" class="on">Araştırma</button><button data-m="osint">OSINT</button></span>
+      <span class="modeseg" id="agmodes" role="group" aria-label="Ajan modu" title="Ajan modu"><button data-m="arastirma" class="on" aria-pressed="true">Araştırma</button><button data-m="osint" aria-pressed="false">OSINT</button></span>
       <span class="pill">nemotron-3-super · agentic</span>
     </div>
     <div id="amsgs"></div>
-    <div id="ainput"><input id="amsg" placeholder="Ajana sor — webde arar, sayfa okur, sekme açar" autocomplete="off" spellcheck="false"><button id="asend">Sor</button></div>
+    <div id="ainput"><label class="sr-only" id="amsgLbl" for="amsg">Ajan mesajı</label><input id="amsg" placeholder="Ajana sor — webde arar, sayfa okur, sekme açar" autocomplete="off" spellcheck="false"><button id="asend">Sor</button></div>
   </div>
   <aside id="neural" class="hidden">
     <h3>NÖRAL <span>AĞ</span> · CANLI</h3>
@@ -274,6 +290,7 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
   <div id="gatecard">
     <h2>NIM anahtarı <span>gerekli</span></h2>
     <p>Ajan modu (araştırma + OSINT) NVIDIA NIM ile çalışır. Anahtarın klasör dışına, sadece sana özel alana kaydedilir.</p>
+    <label id="gatekeyLbl" for="gatekey">NVIDIA NIM API anahtarı</label>
     <input id="gatekey" type="password" placeholder="nvapi-..." autocomplete="off">
     <button id="gatego">Kaydet ve başla</button><br>
     <button id="gateskip">şimdilik atla</button>
@@ -299,6 +316,39 @@ function norm(u){return /^https?:\/\//i.test(u)?u:"https://"+u}
 function host(u){try{return new URL(u).hostname.replace(/^www\./,"")}catch(e){return u}}
 function curTab(){return S.tabs.find(t=>t.on)}
 function curTabUrl(){const t=curTab();return t?t.url:"about:blank"}
+function setPressed(btn,pressed){if(!btn)return;btn.setAttribute("aria-pressed",pressed?"true":"false")}
+function syncToggleGroup(container,activePred,groupLabel){
+  if(!container)return;
+  container.setAttribute("role","group");
+  if(groupLabel){container.setAttribute("aria-label",groupLabel);container.title=groupLabel}
+  container.querySelectorAll("button").forEach(btn=>{
+    const on=typeof activePred==="function"?!!activePred(btn):btn.classList.contains("on");
+    btn.classList.toggle("on",on);
+    setPressed(btn,on);
+  });
+}
+function syncDisclosure(btn,target,expanded){
+  if(!btn||!target)return;
+  const isOpen=expanded===undefined?!target.classList.contains("hidden"):!!expanded;
+  target.classList.toggle("hidden",!isOpen);
+  btn.setAttribute("aria-controls",target.id);
+  btn.setAttribute("aria-expanded",isOpen?"true":"false");
+}
+function syncFrameTitles(){
+  const u=curTabUrl();
+  const hasUrl=!!(u&&u!=="about:blank");
+  const h=hasUrl?host(u):"";
+  f1.title=hasUrl?T("f1_title_host").replace("{host}",h):T("f1_title");
+  f2.title=(hasUrl&&S.split)?T("f2_title_host").replace("{host}",h):T("f2_title");
+}
+function syncSplit(){
+  const sb=$("splitBtn");
+  sb.classList.toggle("off",!S.split);
+  setPressed(sb,S.split);
+  $("wrap2").classList.toggle("hidden",!S.split);
+  if(S.split&&f2.src!==f1.src)f2.src=f1.src;
+  syncFrameTitles();
+}
 function setView(v){S.view=v;
   const inRes=v==="research", inStart=v==="start", inAgent=v==="agent";
   $("views").classList.toggle("hidden",inRes||inAgent);
@@ -306,6 +356,8 @@ function setView(v){S.view=v;
   $("agent").classList.toggle("show",inAgent);
   start.classList.toggle("hidden",!inStart);
   f1.classList.toggle("hidden",inStart);
+  setPressed($("agentBtn"),inAgent);
+  try{localStorage.setItem("noral_agent",inAgent?"1":"0")}catch(e){}
 }
 function addTab(){S.tabs.forEach(x=>x.on=false);
   const t={id:S.seq++,url:"about:blank",title:"Yeni sekme",on:true,hist:["about:blank"],hi:0};
@@ -317,7 +369,8 @@ function render(){
   S.tabs.forEach(t=>{const d=document.createElement("div");
     d.className="tab"+(t.on?" on":"");d.title=t.url;
     const h=host(t.url),ch=(t.url==="about:blank"?"✦":h[0].toUpperCase());
-    d.innerHTML='<span class="avatar" style="background:'+avColor(h)+'">'+esc(ch)+'</span><span class="tt"><div></div><small></small></span><button class="x" title="Kapat">✕</button>';
+    const closeLbl=T("close_tab")+": "+t.title;
+    d.innerHTML='<span class="avatar" aria-hidden="true" style="background:'+avColor(h)+'">'+esc(ch)+'</span><span class="tt"><div></div><small></small></span><button class="x" title="'+esc(T("close_tab"))+'" aria-label="'+esc(closeLbl)+'"><span aria-hidden="true">✕</span></button>';
     d.querySelector(".tt div").textContent=t.title;d.querySelector(".tt small").textContent=t.url==="about:blank"?"yeni sekme":t.url;
     d.onclick=()=>switchTab(t);
     d.ondblclick=e=>{e.stopPropagation();closeTab(t)};
@@ -327,6 +380,7 @@ function render(){
   const b=$("back"),f=$("fwd"),t=curTab();
   const canB=!!(t&&t.hi>0), canF=!!(t&&t.hi<t.hist.length-1);
   b.style.opacity=canB?1:.35;f.style.opacity=canF?1:.35;
+  b.setAttribute("aria-disabled",String(!canB));f.setAttribute("aria-disabled",String(!canF));
 }
 function closeTab(t){S.tabs=S.tabs.filter(x=>x!==t);
   if(!S.tabs.length)S.tabs.push({id:S.seq++,url:"about:blank",title:"Yeni sekme",on:true,hist:["about:blank"],hi:0});
@@ -340,8 +394,8 @@ function openUrl(url,push){
   t.url=url;
   if(/^https?:/i.test(url))t.title=host(url);else if(url==="about:blank")t.title="Yeni sekme";
   render();addr.value=url==="about:blank"?"":url;
-  if(url==="about:blank"){setView("start");return}
-  setView("web");f1.src=url;if(S.split)f2.src=url;
+  if(url==="about:blank"){setView("start");syncFrameTitles();return}
+  setView("web");f1.src=url;if(S.split)f2.src=url;syncFrameTitles();
 }
 function navBack(){const t=curTab();if(!t||t.hi<=0)return;t.hi--;openUrl(t.hist[t.hi],false)}
 function navFwd(){const t=curTab();if(!t||t.hi>=t.hist.length-1)return;t.hi++;openUrl(t.hist[t.hi],false)}
@@ -381,7 +435,7 @@ window.__noralPush=function(rep){
   const off=rep.sources.length===1&&rep.sources[0]==="çevrimdışı-yedek";
   let h="<h2>"+rep.results.length+" "+T("m_results")+" · <span>"+esc(rep.query)+"</span></h2><div id='rmeta'>"
     +"<button id='testBtn'>"+T("m_test")+"</button>"
-    +"<span class='modeseg'><button data-m='klasik' class='"+(MODE==="klasik"?"on":"")+"'>"+T("mode_klasik")+"</button><button data-m='noral' class='"+(MODE==="noral"?"on":"")+"'>"+T("mode_noral")+"</button></span>"
+    +"<span class='modeseg' role='group' aria-label=\""+esc(T("mode_grp"))+"\" title=\""+esc(T("mode_grp"))+"\"><button data-m='klasik' class='"+(MODE==="klasik"?"on":"")+"' aria-pressed='"+(MODE==="klasik"?"true":"false")+"'>"+T("mode_klasik")+"</button><button data-m='noral' class='"+(MODE==="noral"?"on":"")+"' aria-pressed='"+(MODE==="noral"?"true":"false")+"'>"+T("mode_noral")+"</button></span>"
     +rep.sources.map(s=>"<span class='src'>"+esc(s)+"</span>").join("")
     +"<span>"+rep.candidates+" "+T("m_candidates")+"</span><span>"+rep.elapsed_ms+" ms</span>"
     +"<span class='pill'>"+(rep.depth===1?T("m_deep"):T("m_fast"))+"</span>"
@@ -403,7 +457,7 @@ window.__noralPush=function(rep){
     +"<span>klasik <b>"+r.detail.classic_norm+"</b></span>"
     +"<span>BM25 <b>"+r.detail.bm25+"</b></span><span>kosinüs <b>"+r.detail.cosine+"</b></span>"
     +"<span>otorite <b>"+r.detail.authority+"</b></span>"+(r.detail.mmr_penalty<1?"<span>MMR <b>×"+r.detail.mmr_penalty+"</b></span>":"")
-     +"<span class='actions'><button class='copybtn' data-c='"+i+"'>"+T("card_copy")+"</button><button class='copybtn' data-b='"+i+"'>★</button><button class='go' data-u=\""+esc(r.url)+"\" data-i='"+i+"'>"+T("card_open")+"</button></span></div>"
+     +"<span class='actions'><button class='copybtn' data-c='"+i+"'>"+T("card_copy")+"</button><button class='copybtn' data-b='"+i+"' title=\""+esc(T("card_bookmark"))+"\" aria-label=\""+esc(T("card_bookmark")+": "+r.title)+"\"><span aria-hidden='true'>★</span></button><button class='go' data-u=\""+esc(r.url)+"\" data-i='"+i+"'>"+T("card_open")+"</button></span></div>"
     +"</div></div></div>"}).join("");
   res.innerHTML=h;
   res.querySelectorAll("[data-u]").forEach(a=>a.onclick=e=>{e.preventDefault();e.stopPropagation();
@@ -418,7 +472,10 @@ window.__noralPush=function(rep){
   res.querySelectorAll("[data-c]").forEach(b=>b.onclick=e=>{e.stopPropagation();
     const r=rep.results[+b.getAttribute("data-c")];
     if(r)copyText(r.title+"\n"+r.url+"\n"+(r.snippet||""))});
+  const rseg=res.querySelector(".modeseg");
+  syncToggleGroup(rseg,b=>b.getAttribute("data-m")===MODE,T("mode_grp"));
   res.querySelectorAll(".modeseg button").forEach(b=>b.onclick=()=>{MODE=b.getAttribute("data-m");
+    syncToggleGroup(rseg,x=>x.getAttribute("data-m")===MODE,T("mode_grp"));
     try{localStorage.setItem("noral_mode",MODE)}catch(e){}
     if(LASTREP)window.__noralPush(LASTREP)});
   res.querySelectorAll(".card").forEach(c=>{const i=+c.getAttribute("data-i");const r=rep.results[i];
@@ -484,13 +541,15 @@ window.__noralTest=function(d){
       +"<td class='"+(p.pass?"pass":"fail")+"'>"+(p.pass?"PASS":"FAIL")+"</td></tr>").join("")+"</table>";
   res.innerHTML=h;
 };
-$("netBtn").onclick=()=>$("neural").classList.toggle("hidden");
-$("agentBtn").onclick=()=>setView("agent");
+$("netBtn").onclick=()=>{const open=$("neural").classList.contains("hidden");
+  syncDisclosure($("netBtn"),$("neural"),open);
+  try{localStorage.setItem("noral_neural",open?"1":"0")}catch(e){}};
+$("agentBtn").onclick=()=>setView(S.view==="agent"?"start":"agent");
 /* ---- ajan sohbet ---- */
 let AGMODE="arastirma",AGHIST=[],AGBUSY=false,GATESKIP=false;
 document.querySelectorAll("#agmodes button").forEach(b=>b.onclick=()=>{
   AGMODE=b.getAttribute("data-m");
-  document.querySelectorAll("#agmodes button").forEach(x=>x.classList.toggle("on",x===b));
+  syncToggleGroup($("agmodes"),x=>x.getAttribute("data-m")===AGMODE);
   try{localStorage.setItem("noral_agmode",AGMODE)}catch(e){}
 });
 function linkify(s){return esc(s).replace(/(https?:\/\/[^\s<)"']+)/g,"<a href='#' data-open='$1'>$1</a>").replace(/\n/g,"<br>")}
@@ -539,15 +598,15 @@ window.__noralKeys=function(d){if(!d)return;
 try{window.ipc.postMessage(JSON.stringify({cmd:"keystatus"}))}catch(e){}
 document.querySelectorAll("#deepSeg button").forEach(b=>b.onclick=()=>{
   DEPTH=+b.getAttribute("data-d");
-  document.querySelectorAll("#deepSeg button").forEach(x=>x.classList.toggle("on",x===b));
+  syncToggleGroup($("deepSeg"),x=>+x.getAttribute("data-d")===DEPTH);
   try{localStorage.setItem("noral_depth",String(DEPTH))}catch(e){}
 });
 document.querySelectorAll("#apxSeg button").forEach(b=>b.onclick=()=>{
   APX=+b.getAttribute("data-a");
-  document.querySelectorAll("#apxSeg button").forEach(x=>x.classList.toggle("on",x===b));
+  syncToggleGroup($("apxSeg"),x=>+x.getAttribute("data-a")===APX);
   try{localStorage.setItem("noral_apx",String(APX))}catch(e){}
 });
-function syncHst(){$("hstBtn").classList.toggle("off",!HST)}
+function syncHst(){$("hstBtn").classList.toggle("off",!HST);setPressed($("hstBtn"),HST)}
 syncHst();
 $("hstBtn").onclick=()=>{HST=!HST;syncHst();
   try{localStorage.setItem("noral_harvest",HST?"1":"0")}catch(e){}};
@@ -585,8 +644,8 @@ $("fwd").onclick=navFwd;
 $("rel").onclick=()=>{const t=curTab();if(t&&t.url!=="about:blank"&&S.view!=="research"){f1.src=t.url;if(S.split)f2.src=t.url}};
 $("home").onclick=goHome;
 $("newtab").onclick=()=>addTab();
-$("splitBtn").onclick=e=>{S.split=!S.split;e.currentTarget.classList.toggle("off",!S.split);
-  $("wrap2").classList.toggle("hidden",!S.split);if(S.split)f2.src=f1.src};
+$("splitBtn").onclick=()=>{S.split=!S.split;syncSplit();
+  try{localStorage.setItem("noral_split",S.split?"1":"0")}catch(e){}};
 document.addEventListener("keydown",e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();addr.focus();addr.select()}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="l"){e.preventDefault();addr.focus();addr.select()}
@@ -600,9 +659,14 @@ try{const m=localStorage.getItem("noral_mode");if(m==="klasik"||m==="noral")MODE
 try{const d=localStorage.getItem("noral_depth");if(d==="0"||d==="1")DEPTH=+d}catch(e){}
 try{const a=localStorage.getItem("noral_apx");if(a==="0"||a==="1"||a==="2")APX=+a}catch(e){}
 try{const g=localStorage.getItem("noral_agmode");if(g==="arastirma"||g==="osint")AGMODE=g}catch(e){}
-document.querySelectorAll("#deepSeg button").forEach(x=>x.classList.toggle("on",+x.getAttribute("data-d")===DEPTH));
-document.querySelectorAll("#apxSeg button").forEach(x=>x.classList.toggle("on",+x.getAttribute("data-a")===APX));
-document.querySelectorAll("#agmodes button").forEach(x=>x.classList.toggle("on",x.getAttribute("data-m")===AGMODE));
+try{S.split=localStorage.getItem("noral_split")==="1"}catch(e){}
+let INIT_NEURAL=false,INIT_AGENT=false;
+try{INIT_NEURAL=localStorage.getItem("noral_neural")==="1"}catch(e){}
+try{INIT_AGENT=localStorage.getItem("noral_agent")==="1"}catch(e){}
+syncToggleGroup($("deepSeg"),x=>+x.getAttribute("data-d")===DEPTH);
+syncToggleGroup($("apxSeg"),x=>+x.getAttribute("data-a")===APX);
+syncToggleGroup($("agmodes"),x=>x.getAttribute("data-m")===AGMODE);
+syncDisclosure($("netBtn"),$("neural"),INIT_NEURAL);
 /* ---------- i18n (TR/EN, otomatik sistem dili) ---------- */
 const STR={
 tr:{brand_sub:"araştırma tarayıcısı",tabhead:"SEKMELER",newtab:"+ Yeni sekme",marks:"YER İMLERİ",mark_empty:"henüz im yok — karttaki ★ ile ekle",
@@ -628,7 +692,13 @@ gate_h:"NIM anahtarı <span>gerekli</span>",gate_p:"Ajan modu (araştırma + OSI
 gate_ph:"nvapi-...",gate_go:"Kaydet ve başla",gate_skip:"şimdilik atla",
 neural_h:"NÖRAL <span>AĞ</span> · CANLI",neural_leg:"<i style=\"background:#8b5cf6\"></i>pozitif ağırlık &nbsp;<i style=\"background:#22d3ee\"></i>negatif ağırlık<br>parlaklık = aktivasyon · kalınlık = |ağırlık| · bu bir LLM değil, sıralayıcı MLP",
 neural_sel:"Sonucun üstüne gel — aktivasyonları gör.",
-copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi"},
+copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi",
+keysvc_lbl:"API SERVİSİ",key_lbl:"API ANAHTARI",bigq_lbl:"Araştırma sorgusu",gatekey_lbl:"NVIDIA NIM API anahtarı",
+addr_lbl:"Adres veya araştırma sorgusu",amsg_lbl:"Ajan mesajı",split_lbl:"Bölünmüş görünüm",
+deep_grp:"Tarama derinliği",apx_grp:"Apinex web indeksi",ag_grp:"Ajan modu",mode_grp:"Sıralama modu",
+close_tab:"Sekmeyi kapat",card_bookmark:"Yer imlerine ekle",del_mark:"Yer imini sil",
+f1_title:"Birincil web görünümü",f2_title:"Bölünmüş web görünümü",
+f1_title_host:"Birincil web görünümü — {host}",f2_title_host:"Bölünmüş web görünümü — {host}"},
 en:{brand_sub:"research browser",tabhead:"TABS",newtab:"+ New tab",marks:"BOOKMARKS",mark_empty:"no bookmarks yet — add with ★ on cards",
 keysave:"Save",key_ph:"API key",key_check:"checking keys…",key_on:"on",key_off:"all off — key required",key_saved:"saved",
 t_back:"Back",t_fwd:"Forward",t_rel:"Reload",t_home:"Home",t_split:"Split view (Ctrl+\\)",addr_ph:"URL or research query — Enter",
@@ -652,7 +722,13 @@ gate_h:"NIM key <span>required</span>",gate_p:"Agent mode (research + OSINT) run
 gate_ph:"nvapi-...",gate_go:"Save and start",gate_skip:"skip for now",
 neural_h:"NEURAL <span>NET</span> · LIVE",neural_leg:"<i style=\"background:#8b5cf6\"></i>positive weight &nbsp;<i style=\"background:#22d3ee\"></i>negative weight<br>brightness = activation · width = |weight| · not an LLM, a ranking MLP",
 neural_sel:"Hover a result — see activations.",
-copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed"}};
+copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed",
+keysvc_lbl:"API SERVICE",key_lbl:"API KEY",bigq_lbl:"Research query",gatekey_lbl:"NVIDIA NIM API key",
+addr_lbl:"Address or research query",amsg_lbl:"Agent prompt",split_lbl:"Split view",
+deep_grp:"Scan depth",apx_grp:"Apinex web index",ag_grp:"Agent mode",mode_grp:"Ranking mode",
+close_tab:"Close tab",card_bookmark:"Add bookmark",del_mark:"Remove bookmark",
+f1_title:"Primary web view",f2_title:"Split web view",
+f1_title_host:"Primary web view — {host}",f2_title_host:"Split web view — {host}"}};
 let LANG="tr";
 try{const l=localStorage.getItem("noral_lang");
   if(l==="tr"||l==="en")LANG=l;
@@ -667,7 +743,9 @@ function renderMarks(){const box=$("marks");if(!box)return;box.innerHTML="";
   if(!m.length){const d=document.createElement("div");d.className="markempty";d.textContent=T("mark_empty");box.appendChild(d);return}
   m.forEach((k,i)=>{const d=document.createElement("div");d.className="mark";d.title=k.u;
     const s=document.createElement("span");s.textContent=k.t||k.u;d.appendChild(s);
-    const x=document.createElement("button");x.className="x";x.textContent="✕";
+    const x=document.createElement("button");x.className="x";
+    x.title=T("del_mark");x.setAttribute("aria-label",T("del_mark")+": "+(k.t||k.u));
+    x.innerHTML='<span aria-hidden="true">✕</span>';
     x.onclick=e=>{e.stopPropagation();const a=getMarks();a.splice(i,1);setMarks(a);renderMarks();
       try{$("stxt").textContent=T("unmarked")}catch(_){}};
     d.appendChild(x);d.onclick=()=>window.__noralOpen(k.u);box.appendChild(d)});}
@@ -686,21 +764,33 @@ function applyLang(){
   $("markhead").textContent=T("marks");
   $("newtab").textContent=T("newtab");
   $("keysave").textContent=T("keysave");
+  $("keysvcLbl").textContent=T("keysvc_lbl");
+  $("bravekeyLbl").textContent=T("key_lbl");
   $("bravekey").placeholder=T("key_ph");
-  $("back").title=T("t_back");$("fwd").title=T("t_fwd");$("rel").title=T("t_rel");$("home").title=T("t_home");
-  $("splitBtn").title=T("t_split");$("hstBtn").title=T("hst_t");$("agentBtn").title=T("agent_t");$("netBtn").title=T("net_t");
+  $("back").title=T("t_back");$("back").setAttribute("aria-label",T("t_back"));
+  $("fwd").title=T("t_fwd");$("fwd").setAttribute("aria-label",T("t_fwd"));
+  $("rel").title=T("t_rel");$("rel").setAttribute("aria-label",T("t_rel"));
+  $("home").title=T("t_home");$("home").setAttribute("aria-label",T("t_home"));
+  $("splitBtn").title=T("t_split");$("splitBtn").setAttribute("aria-label",T("split_lbl"));
+  $("hstBtn").title=T("hst_t");$("agentBtn").title=T("agent_t");$("netBtn").title=T("net_t");
+  $("addrLbl").textContent=T("addr_lbl");
   $("addr").placeholder=T("addr_ph");
   const ds=document.querySelectorAll("#deepSeg button");if(ds[0])ds[0].textContent=T("hizli");if(ds[1])ds[1].textContent=T("derin");
+  syncToggleGroup($("deepSeg"),x=>+x.getAttribute("data-d")===DEPTH,T("deep_grp"));
   const as2=document.querySelectorAll("#apxSeg button");if(as2[0])as2[0].textContent=T("apx2");if(as2[1])as2[1].textContent=T("apx1");if(as2[2])as2[2].textContent=T("apx0");
+  syncToggleGroup($("apxSeg"),x=>+x.getAttribute("data-a")===APX,T("apx_grp"));
   $("hstBtn").textContent=T("hst");$("agentBtn").textContent=T("agent");$("netBtn").textContent=T("net");
   $("start").querySelector("h1").innerHTML=T("start_h1");
   $("start").querySelector("p").textContent=T("start_p");
+  $("bigqLbl").textContent=T("bigq_lbl");
   $("bigq").placeholder=T("big_ph");$("biggo").textContent=T("big_go");
   const chips=document.querySelectorAll("#start .chips:not(#recent) span");
   if(chips[0])chips[0].innerHTML=T("chip1");if(chips[1])chips[1].innerHTML=T("chip2");if(chips[2])chips[2].innerHTML=T("chip3");
   const kl=document.querySelectorAll("#keys");if(kl[1])kl[1].innerHTML=T("hint");
   $("hint").innerHTML=T("hint");
   const am=document.querySelectorAll("#agmodes button");if(am[0])am[0].textContent=T("ag_ar");if(am[1])am[1].textContent=T("ag_os");
+  syncToggleGroup($("agmodes"),x=>x.getAttribute("data-m")===AGMODE,T("ag_grp"));
+  $("amsgLbl").textContent=T("amsg_lbl");
   $("amsg").placeholder=T("ag_ph");$("asend").textContent=T("ag_send");
   const nh=document.querySelector("#neural h3");if(nh)nh.innerHTML=T("neural_h");
   const nl=document.querySelector("#neural .legend");if(nl)nl.innerHTML=T("neural_leg");
@@ -708,8 +798,10 @@ function applyLang(){
   if(!$("stxt").dataset.live)$("stxt").textContent=T("st_ready");
   const gh=document.querySelector("#gatecard h2");if(gh)gh.innerHTML=T("gate_h");
   const gp=document.querySelector("#gatecard p");if(gp)gp.textContent=T("gate_p");
+  $("gatekeyLbl").textContent=T("gatekey_lbl");
   $("gatekey").placeholder=T("gate_ph");$("gatego").textContent=T("gate_go");$("gateskip").textContent=T("gate_skip");
-  renderMarks();renderRecent();
+  syncFrameTitles();
+  render();renderMarks();renderRecent();
   if(window.__inTest&&window.__lastTest)window.__noralTest(window.__lastTest);
   else if(LASTREP&&S.view==="research")window.__noralPush(LASTREP);
 }
@@ -717,7 +809,9 @@ $("langBtn").onclick=()=>{LANG=LANG==="tr"?"en":"tr";
   try{localStorage.setItem("noral_lang",LANG)}catch(e){}
   applyLang();};
 applyLang();
-render();addTab();
+addTab();
+syncSplit();
+if(INIT_AGENT)setView("agent");
 </script>
 </body>
 </html>
