@@ -247,9 +247,9 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
         <div class="chips" id="recent"></div>
         <div id="keys"><kbd>Ctrl</kbd>+<kbd>K</kbd> adres çubuğu · <kbd>Ctrl</kbd>+<kbd>T</kbd> sekme · <kbd>Ctrl</kbd>+<kbd>\</kbd> split · <kbd>Esc</kbd> kapat</div>
       </div>
-      <iframe id="f1" class="hidden" src="about:blank"></iframe>
+      <iframe id="f1" class="hidden" src="about:blank" sandbox="allow-scripts allow-forms allow-same-origin" referrerpolicy="no-referrer"></iframe>
     </div>
-    <div class="viewwrap hidden" id="wrap2"><iframe id="f2" src="about:blank"></iframe></div>
+    <div class="viewwrap hidden" id="wrap2"><iframe id="f2" src="about:blank" sandbox="allow-scripts allow-forms allow-same-origin" referrerpolicy="no-referrer"></iframe></div>
   </div>
   <div id="research"></div>
   <div id="agent">
@@ -331,16 +331,33 @@ function closeTab(t){S.tabs=S.tabs.filter(x=>x!==t);
   if(!S.tabs.length)S.tabs.push({id:S.seq++,url:"about:blank",title:T("tab_new"),on:true,hist:["about:blank"],hi:0});
   if(!curTab())S.tabs[S.tabs.length-1].on=true;
   render();openUrl(curTabUrl(),false)}
+function isSafeUrl(u){
+  if(typeof u!=="string")return false;
+  if(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/.test(u))return false;
+  const s=u.trim();
+  if(!s||/\s/.test(s))return false;
+  if(s==="about:blank")return true;
+  try{
+    const p=new URL(s);
+    return (p.protocol==="http:"||p.protocol==="https:")&&Boolean(p.hostname);
+  }catch(e){return false}
+}
+function showBlockedUrl(){
+  try{const el=$("stxt");if(el){delete el.dataset.live;el.textContent=T("url_blocked")}}catch(e){}
+}
 function openUrl(url,push){
   if(push===undefined)push=true;
+  if(!isSafeUrl(url)){showBlockedUrl();return false}
+  url=url.trim();
   let t=curTab();
   if(!t){S.tabs.forEach(x=>x.on=false);t={id:S.seq++,url:"about:blank",title:T("tab_new"),on:true,hist:["about:blank"],hi:0};S.tabs.push(t)}
   if(push){t.hist=t.hist.slice(0,t.hi+1);if(t.hist[t.hist.length-1]!==url)t.hist.push(url);t.hi=t.hist.length-1}
   t.url=url;
   if(/^https?:/i.test(url))t.title=host(url);else if(url==="about:blank")t.title=T("tab_new");
   render();addr.value=url==="about:blank"?"":url;
-  if(url==="about:blank"){setView("start");return}
+  if(url==="about:blank"){setView("start");return true}
   setView("web");f1.src=url;if(S.split)f2.src=url;
+  return true;
 }
 function navBack(){const t=curTab();if(!t||t.hi<=0)return;t.hi--;openUrl(t.hist[t.hi],false)}
 function navFwd(){const t=curTab();if(!t||t.hi>=t.hist.length-1)return;t.hi++;openUrl(t.hist[t.hi],false)}
@@ -419,9 +436,11 @@ window.__noralPush=function(rep){
     +"</div></div></div>"}).join("");
   res.innerHTML=h;
   res.querySelectorAll("[data-u]").forEach(a=>a.onclick=e=>{e.preventDefault();e.stopPropagation();
+    const u=a.getAttribute("data-u");
+    if(!isSafeUrl(u)){showBlockedUrl();return}
     const card=a.closest(".card"), i=card?+card.getAttribute("data-i"):0, r=rep.results[i];
     if(r)sendClick(r,rep.results.slice(0,i));
-    window.__noralOpen(a.getAttribute("data-u"))});
+    window.__noralOpen(u)});
   res.querySelectorAll("[data-b]").forEach(b=>b.onclick=e=>{e.stopPropagation();
     const r=rep.results[+b.getAttribute("data-b")];if(!r)return;
     const m=getMarks();if(!m.some(k=>k.u===r.url))m.unshift({t:r.title,u:r.url,s:r.source});
@@ -534,9 +553,13 @@ window.__noralAgentResult=function(d){AGBUSY=false;if(!d)return;
   if(d.evidence&&d.evidence.length)AGHIST.push({role:"user",content:"[ÖNCEKİ TUR BULGULARI — tekrar arama, üzerine inşa et]\n"+d.evidence.slice(0,8).join("\n")});
   if(AGHIST.length>24)AGHIST=AGHIST.slice(-24);
   if(d.need_key){GATESKIP=false;$("gate").classList.remove("hidden")}};
-window.__noralOpen=function(u){if(!u)return;u=String(u).trim();if(!u)return;
+window.__noralOpen=function(u){
+  if(typeof u!=="string"||!isSafeUrl(u)){showBlockedUrl();return false}
+  u=u.trim();
   let t=curTab();if(!t||t.url!=="about:blank")t=addTab();
-  openUrl(u);try{f1.focus()}catch(e){}};
+  const ok=openUrl(u);if(ok){try{f1.focus()}catch(e){}}
+  return ok;
+};
 /* ---- giriş kapısı ---- */
 $("gatego").onclick=()=>{const v=$("gatekey").value.trim();if(!v)return;
   try{window.ipc.postMessage(JSON.stringify({cmd:"savekey",service:"nim",key:v}))}catch(e){}
@@ -604,11 +627,11 @@ $("biggo").onclick=()=>{const v=$("bigq").value.trim();if(v)doResearch(v)};
 $("bigq").addEventListener("keydown",e=>{if(e.key==="Enter")$("biggo").click()});
 $("back").onclick=navBack;
 $("fwd").onclick=navFwd;
-$("rel").onclick=()=>{const t=curTab();if(t&&t.url!=="about:blank"&&S.view!=="research"){f1.src=t.url;if(S.split)f2.src=t.url}};
+$("rel").onclick=()=>{const t=curTab();if(t&&t.url!=="about:blank"&&S.view!=="research"){if(!isSafeUrl(t.url)){showBlockedUrl();return}f1.src=t.url;if(S.split)f2.src=t.url}};
 $("home").onclick=goHome;
 $("newtab").onclick=()=>addTab();
 $("splitBtn").onclick=e=>{S.split=!S.split;e.currentTarget.classList.toggle("off",!S.split);
-  $("wrap2").classList.toggle("hidden",!S.split);if(S.split)f2.src=f1.src};
+  $("wrap2").classList.toggle("hidden",!S.split);if(S.split&&isSafeUrl(f1.src))f2.src=f1.src};
 document.addEventListener("keydown",e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();addr.focus();addr.select()}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="l"){e.preventDefault();addr.focus();addr.select()}
@@ -655,7 +678,7 @@ gate_ph:"nvapi-...",gate_go:"Kaydet ve başla",gate_skip:"şimdilik atla",
 neural_h:"NÖRAL <span>AĞ</span> · CANLI",neural_leg:"<i style=\"background:#8b5cf6\"></i>pozitif ağırlık &nbsp;<i style=\"background:#22d3ee\"></i>negatif ağırlık<br>parlaklık = aktivasyon · kalınlık = |ağırlık| · bu bir LLM değil, sıralayıcı MLP",
 neural_sel:"Sonucun üstüne gel — aktivasyonları gör.",net_params:"parametre",net_score:"nöral skor",
 featn:["BM25","Kosinüs","Otorite","Başlık","Kısalık","Snip","Sayfa","Derin","Tam","Soyad","Tümü","Nick"],
-copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi"},
+copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi",url_blocked:"engellendi: güvensiz URL"},
 en:{brand_sub:"research browser",tabhead:"TABS",newtab:"+ New tab",tab_new:"New tab",tab_new_sub:"new tab",tab_close:"Close",marks:"BOOKMARKS",mark_empty:"no bookmarks yet — add with ★ on cards",
 keysave:"Save",key_ph:"API key",key_check:"checking keys…",key_saving:"saving…",key_on:"on",key_off:"all off — key required",key_saved:"saved",
 t_back:"Back",t_fwd:"Forward",t_rel:"Reload",t_home:"Home",t_split:"Split view (Ctrl+\\)",t_deep:"Crawl depth",t_apx:"Apinex web index",addr_ph:"URL or research query — Enter",
@@ -684,7 +707,7 @@ gate_ph:"nvapi-...",gate_go:"Save and start",gate_skip:"skip for now",
 neural_h:"NEURAL <span>NET</span> · LIVE",neural_leg:"<i style=\"background:#8b5cf6\"></i>positive weight &nbsp;<i style=\"background:#22d3ee\"></i>negative weight<br>brightness = activation · width = |weight| · not an LLM, a ranking MLP",
 neural_sel:"Hover a result — see activations.",net_params:"parameters",net_score:"neural score",
 featn:["BM25","Cosine","Authority","Title","Length","Snip","Page","Deep","Exact","Surname","All","Nick"],
-copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed"}};
+copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed",url_blocked:"blocked: unsafe URL"}};
 let LANG="tr";
 try{const l=localStorage.getItem("noral_lang");
   if(l==="tr"||l==="en")LANG=l;
@@ -702,7 +725,7 @@ function renderMarks(){const box=$("marks");if(!box)return;box.innerHTML="";
     const x=document.createElement("button");x.className="x";x.textContent="✕";
     x.onclick=e=>{e.stopPropagation();const a=getMarks();a.splice(i,1);setMarks(a);renderMarks();
       try{$("stxt").textContent=T("unmarked")}catch(_){}};
-    d.appendChild(x);d.onclick=()=>window.__noralOpen(k.u);box.appendChild(d)});}
+    d.appendChild(x);d.onclick=()=>{if(!isSafeUrl(k.u)){showBlockedUrl();return}window.__noralOpen(k.u)};box.appendChild(d)});}
 function getRecent(){try{return JSON.parse(localStorage.getItem("noral_recent")||"[]")}catch(e){return[]}}
 function pushRecent(q){q=String(q||"").trim();if(!q)return;
   try{const r=getRecent().filter(x=>x!==q);r.unshift(q);localStorage.setItem("noral_recent",JSON.stringify(r.slice(0,8)))}catch(e){}
