@@ -291,13 +291,12 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 "use strict";
 const $=id=>document.getElementById(id);
 const S={tabs:[],seq:1,split:false,view:"start"};
-let NETW=null,PINNED=null,LASTREP=null;
-const FEATN=["BM25","Kosinüs","Otorite","Başlık","Kısalık","Snip","Sayfa","Derin","Tam","Soyad","Tümü","Nick"];
+let NETW=null,PINNED=null,LASTREP=null,LASTNET=null,LASTKEYS=null,KEY_SAVING=false;
 let DEPTH=1;
 let APX=1;
 let HST=false;
 try{HST=localStorage.getItem("noral_harvest")==="1"}catch(e){}
-window.onerror=function(m){try{$("stxt").textContent="hata: "+String(m).slice(0,120)}catch(e){}};
+window.onerror=function(m){try{$("stxt").textContent=T("err_prefix")+": "+String(m).slice(0,120)}catch(e){}};
 const f1=$("f1"),f2=$("f2"),res=$("research"),addr=$("addr"),start=$("start");
 const AVC=["#8b5cf6","#22d3ee","#34d399","#f59e0b","#ef4444","#3b82f6"];
 function avColor(h){let s=0;for(const c of h)s+=c.charCodeAt(0);return AVC[s%AVC.length]}
@@ -316,7 +315,7 @@ function setView(v){S.view=v;
   f1.classList.toggle("hidden",inStart);
 }
 function addTab(){S.tabs.forEach(x=>x.on=false);
-  const t={id:S.seq++,url:"about:blank",title:"Yeni sekme",on:true,hist:["about:blank"],hi:0};
+  const t={id:S.seq++,url:"about:blank",title:T("tab_new"),on:true,hist:["about:blank"],hi:0};
   S.tabs.push(t);render();openUrl("about:blank",false);return t}
 function switchTab(t){S.tabs.forEach(x=>x.on=(x===t));render();openUrl(t.url,false)}
 function render(){
@@ -325,8 +324,8 @@ function render(){
   S.tabs.forEach(t=>{const d=document.createElement("div");
     d.className="tab"+(t.on?" on":"");d.title=t.url;
     const h=host(t.url),ch=(t.url==="about:blank"?"✦":h[0].toUpperCase());
-    d.innerHTML='<span class="avatar" style="background:'+avColor(h)+'">'+esc(ch)+'</span><span class="tt"><div></div><small></small></span><button class="x" title="Kapat">✕</button>';
-    d.querySelector(".tt div").textContent=t.title;d.querySelector(".tt small").textContent=t.url==="about:blank"?"yeni sekme":t.url;
+    d.innerHTML='<span class="avatar" style="background:'+avColor(h)+'">'+esc(ch)+'</span><span class="tt"><div></div><small></small></span><button class="x" title="'+esc(T("tab_close"))+'">✕</button>';
+    d.querySelector(".tt div").textContent=t.url==="about:blank"?T("tab_new"):t.title;d.querySelector(".tt small").textContent=t.url==="about:blank"?T("tab_new_sub"):t.url;
     d.onclick=()=>switchTab(t);
     d.ondblclick=e=>{e.stopPropagation();closeTab(t)};
     d.onauxclick=e=>{if(e.button===1){e.preventDefault();closeTab(t)}};
@@ -337,16 +336,16 @@ function render(){
   b.style.opacity=canB?1:.35;f.style.opacity=canF?1:.35;
 }
 function closeTab(t){S.tabs=S.tabs.filter(x=>x!==t);
-  if(!S.tabs.length)S.tabs.push({id:S.seq++,url:"about:blank",title:"Yeni sekme",on:true,hist:["about:blank"],hi:0});
+  if(!S.tabs.length)S.tabs.push({id:S.seq++,url:"about:blank",title:T("tab_new"),on:true,hist:["about:blank"],hi:0});
   if(!curTab())S.tabs[S.tabs.length-1].on=true;
   render();openUrl(curTabUrl(),false)}
 function openUrl(url,push){
   if(push===undefined)push=true;
   let t=curTab();
-  if(!t){S.tabs.forEach(x=>x.on=false);t={id:S.seq++,url:"about:blank",title:"Yeni sekme",on:true,hist:["about:blank"],hi:0};S.tabs.push(t)}
+  if(!t){S.tabs.forEach(x=>x.on=false);t={id:S.seq++,url:"about:blank",title:T("tab_new"),on:true,hist:["about:blank"],hi:0};S.tabs.push(t)}
   if(push){t.hist=t.hist.slice(0,t.hi+1);if(t.hist[t.hist.length-1]!==url)t.hist.push(url);t.hi=t.hist.length-1}
   t.url=url;
-  if(/^https?:/i.test(url))t.title=host(url);else if(url==="about:blank")t.title="Yeni sekme";
+  if(/^https?:/i.test(url))t.title=host(url);else if(url==="about:blank")t.title=T("tab_new");
   render();addr.value=url==="about:blank"?"":url;
   if(url==="about:blank"){setView("start");return}
   setView("web");f1.src=url;if(S.split)f2.src=url;
@@ -355,20 +354,20 @@ function navBack(){const t=curTab();if(!t||t.hi<=0)return;t.hi--;openUrl(t.hist[
 function navFwd(){const t=curTab();if(!t||t.hi>=t.hist.length-1)return;t.hi++;openUrl(t.hist[t.hi],false)}
 function goHome(){
   let t=curTab();
-  if(!t){t={id:S.seq++,url:"about:blank",title:"Yeni sekme",on:true,hist:["about:blank"],hi:0};S.tabs.push(t)}
+  if(!t){t={id:S.seq++,url:"about:blank",title:T("tab_new"),on:true,hist:["about:blank"],hi:0};S.tabs.push(t)}
   S.tabs.forEach(x=>x.on=(x===t));
-  t.url="about:blank";t.title="Yeni sekme";t.hist=["about:blank"];t.hi=0;
+  t.url="about:blank";t.title=T("tab_new");t.hist=["about:blank"];t.hi=0;
   render();addr.value="";setView("start");setTimeout(()=>{try{$("bigq").focus()}catch(e){}},60);
 }
 function doResearch(q){
   pushRecent(q);
   setView("research");
-  $("stxt").textContent="motor çalışıyor…";
+  $("stxt").textContent=T("st_working");
   res.innerHTML="<h1><span>"+esc(q)+"</span> "+T("r_searching")+"</h1><div id='rmeta'><span>"+T("r_connect")+"</span></div>"
     +"<div id='pipe'><div class='step run'><b>"+T("p_collect")+"</b>"+T("p_collect_sub")+"</div><div class='step'><b>"+T("p_score")+"</b>"+T("p_score_sub")+"</div><div class='step'><b>"+T("p_rank")+"</b>"+T("p_rank_sub")+"</div></div>"
     +"<div class='skel'><i style='width:60%'></i><i></i><i style='width:80%'></i></div>".repeat(2);
   try{window.ipc.postMessage(JSON.stringify({cmd:"research",query:q,depth:DEPTH,apx:APX}))}
-  catch(e){res.innerHTML="<div id='offline' role='alert'>Rust çekirdeğe ulaşılamadı.</div>"}
+  catch(e){res.innerHTML="<div id='offline' role='alert'>"+esc(T("err_core"))+"</div>"}
 }
 let lastTerms=[];
 let MODE="klasik";
@@ -377,12 +376,25 @@ function sendClick(r,above){
   try{window.ipc.postMessage(JSON.stringify({cmd:"click",feats:r.feats,
     skipped:above.slice(-3).map(x=>x.feats)}))}catch(e){}
 }
+function renderNetArch(){
+  const el=$("netArch");if(!el)return;
+  if(NETW)el.textContent=NETW.arch+" · "+NETW.params+" "+T("net_params")+" · tanh → sigmoid";
+  else el.textContent="mlp-12-48-28-1 · 2025 "+T("net_params")+" · tanh,tanh → sigmoid";
+}
+function renderStatus(){
+  const el=$("stxt");if(!el)return;
+  if(LASTREP&&el.dataset.live==="1"){
+    el.textContent="model v"+LASTREP.model.version+" · "+LASTREP.model.clicks+" "+T("st_clicks")+" · "+(MODE==="noral"?T("st_neural"):T("st_classic"))+(LASTREP.depth===1?" · "+T("st_deep"):"");
+  }else if(!el.dataset.live){
+    el.textContent=T("st_ready");
+  }
+}
 window.__noralPush=function(rep){
-  if(!rep||!rep.results){res.innerHTML="<div id='offline' role='alert'>Boş yanıt.</div>";return}
+  if(!rep||!rep.results){res.innerHTML="<div id='offline' role='alert'>"+esc(T("err_empty"))+"</div>";return}
   LASTREP=rep;PINNED=null;NETW=rep.net||null;window.__inTest=false;
   $("stxt").dataset.live="1";
-  $("stxt").textContent="model v"+rep.model.version+" · "+rep.model.clicks+" "+T("st_clicks")+" · "+(MODE==="noral"?T("st_neural"):T("st_classic"))+(rep.depth===1?" · "+T("st_deep"):"");
-  if(NETW)$("netArch").textContent=NETW.arch+" · "+NETW.params+" parametre · tanh → sigmoid";
+  renderStatus();
+  if(NETW)renderNetArch();
   lastTerms=rep.query.toLowerCase().split(/[^a-zçğıöşü0-9]+/i).filter(s=>s.length>2);
   rep.results.sort((a,b)=>mkey(b)-mkey(a));
   const dmax=Math.max.apply(null,rep.results.map(mkey).concat([0.001]));
@@ -393,10 +405,10 @@ window.__noralPush=function(rep){
     +rep.sources.map(s=>"<span class='src'>"+esc(s)+"</span>").join("")
     +"<span>"+rep.candidates+" "+T("m_candidates")+"</span><span>"+rep.elapsed_ms+" ms</span>"
     +"<span class='pill'>"+(rep.depth===1?T("m_deep"):T("m_fast"))+"</span>"
-    +"<span class='pill'>"+(rep.cached?"önbellek · ücretsiz":(rep.cost_usd>0?"~$"+rep.cost_usd:T("m_free")))+"</span>"
+    +"<span class='pill'>"+(rep.cached?T("m_cached"):(rep.cost_usd>0?"~$"+rep.cost_usd:T("m_free")))+"</span>"
     +"<span class='pill'>model v"+rep.model.version+" · "+rep.model.clicks+" "+T("m_clicks")+"</span>"
     +(rep.silent||[]).map(s=>"<span class='src' style='opacity:.4' title='"+T("card_nores")+"'>"+esc(s)+"</span>").join("")+"</div>"
-    +"<div id='pipe'><div class='step done'><b>"+T("p_collect")+"</b>"+rep.candidates+" "+T("m_candidates")+" · "+rep.sources.length+" "+(LANG==="tr"?"kaynak":"sources")+"</div>"
+    +"<div id='pipe'><div class='step done'><b>"+T("p_collect")+"</b>"+rep.candidates+" "+T("m_candidates")+" · "+rep.sources.length+" "+T("m_sources")+"</div>"
     +"<div class='step done'><b>"+T("p_score")+"</b>"+T("p_score_sub")+"</div>"
     +"<div class='step done'><b>"+T("p_rank")+"</b>"+T("p_rank_sub")+"</div></div>";
   if(off)h+="<div id='offline' role='alert'>"+T("off_title")+"</div>";
@@ -406,11 +418,11 @@ window.__noralPush=function(rep){
     +"<h2><a href='#' data-u=\""+esc(r.url)+"\">"+hl(r.title)+"</a></h2>"
     +"<div class='url'>"+esc(r.url)+"</div><p>"+hl(r.snippet||T("card_nodesc"))+"</p>"
     +"<div class='scorebar'><i style='width:"+w+"%'></i></div>"
-    +"<div class='detail'><span class='srcchip'>"+esc(r.source)+"</span><span>skor <b>"+mkey(r).toFixed(2)+"</b></span>"
-    +"<span style='color:#c4b5fd'>nöral <b>"+r.detail.neural+"</b></span>"
-    +"<span>klasik <b>"+r.detail.classic_norm+"</b></span>"
-    +"<span>BM25 <b>"+r.detail.bm25+"</b></span><span>kosinüs <b>"+r.detail.cosine+"</b></span>"
-    +"<span>otorite <b>"+r.detail.authority+"</b></span>"+(r.detail.mmr_penalty<1?"<span>MMR <b>×"+r.detail.mmr_penalty+"</b></span>":"")
+    +"<div class='detail'><span class='srcchip'>"+esc(r.source)+"</span><span>"+esc(T("card_score"))+" <b>"+mkey(r).toFixed(2)+"</b></span>"
+    +"<span style='color:#c4b5fd'>"+esc(T("card_neural"))+" <b>"+r.detail.neural+"</b></span>"
+    +"<span>"+esc(T("card_classic"))+" <b>"+r.detail.classic_norm+"</b></span>"
+    +"<span>BM25 <b>"+r.detail.bm25+"</b></span><span>"+esc(T("card_cosine"))+" <b>"+r.detail.cosine+"</b></span>"
+    +"<span>"+esc(T("card_auth"))+" <b>"+r.detail.authority+"</b></span>"+(r.detail.mmr_penalty<1?"<span>MMR <b>×"+r.detail.mmr_penalty+"</b></span>":"")
      +"<span class='actions'><button class='copybtn' data-c='"+i+"'>"+T("card_copy")+"</button><button class='copybtn' data-b='"+i+"'>★</button><button class='go' data-u=\""+esc(r.url)+"\" data-i='"+i+"'>"+T("card_open")+"</button></span></div>"
     +"</div></div></div>"}).join("");
   res.innerHTML=h;
@@ -438,11 +450,13 @@ window.__noralPush=function(rep){
 /* ---- sağ panel: ağı çiz (girdi → gizli2 birleşik izdüşüm + çıkış) ---- */
 function drawNet(r){
   if(!NETW||!r)return;
+  LASTNET=r;
+  const fn=T("featn");
   const nin=r.feats.length, nh=r.hidden.length;
   const H1=NETW.w1.length/nin, nk=NETW.w2.length/nh;
   const rowH=Math.max(14,Math.min(36,640/Math.max(nin,nh)));
   const W=296,H=110+Math.max(nin,nh)*rowH;
-  const X0=36,X1=160,X2=266;
+  const X0=60,X1=172,X2=266;
   const span=H-90, y0=i=>45+i*(nin>1?span/(nin-1):0), y1=h=>45+h*(nh>1?span/(nh-1):0), yo=H/2;
   // Birleşik ağırlık: E = w1·w2 (iki katman tek bakışta)
   let mx1=0.0001;const E=[];
@@ -459,14 +473,14 @@ function drawNet(r){
       +"' stroke-width='"+(0.5+2.2*Math.abs(w)/mx2).toFixed(2)+"' opacity='"+(0.06+0.6*a*Math.abs(w)/mx2).toFixed(2)+"'/>"}
   for(let i=0;i<nin;i++){const a=r.feats[i];
     s+="<circle cx='"+X0+"' cy='"+y0(i)+"' r='"+(7+4*a).toFixed(1)+"' fill='#8b5cf6' opacity='"+(0.3+0.7*a).toFixed(2)+"'/>"
-      +"<text x='"+(X0-16)+"' y='"+(y0(i)+3.5)+"' fill='#8b96ab' font-size='8.5' text-anchor='end'>"+(FEATN[i]||("g"+i))+"</text>"
+      +"<text x='"+(X0-16)+"' y='"+(y0(i)+3.5)+"' fill='#8b96ab' font-size='8.5' text-anchor='end'>"+esc((Array.isArray(fn)&&fn[i])||("g"+i))+"</text>"
       +"<text x='"+(X0+14)+"' y='"+(y0(i)+3.5)+"' fill='#e9eff8' font-size='8.5'>"+a.toFixed(2)+"</text>"}
   for(let j=0;j<nh;j++){const a=(r.hidden[j]+1)/2;
     s+="<circle cx='"+X1+"' cy='"+y1(j)+"' r='"+(5.5+4*a).toFixed(1)+"' fill='#22d3ee' opacity='"+(0.25+0.75*a).toFixed(2)+"'/>"}
   const o=r.detail.neural;
   s+="<circle cx='"+X2+"' cy='"+yo+"' r='"+(10+6*o).toFixed(1)+"' fill='url(#ng)'/>"
     +"<text x='"+X2+"' y='"+(yo+32)+"' fill='#e9eff8' font-size='13' font-weight='800' text-anchor='middle'>"+o.toFixed(2)+"</text>"
-    +"<text x='"+X2+"' y='"+(yo+46)+"' fill='#8b96ab' font-size='9' text-anchor='middle'>nöral skor</text>";
+    +"<text x='"+X2+"' y='"+(yo+46)+"' fill='#8b96ab' font-size='9' text-anchor='middle'>"+esc(T("net_score"))+"</text>";
   $("netsvg").innerHTML="<svg viewBox='0 0 "+W+" "+H+"'><defs><linearGradient id='ng' x1='0' y1='0' x2='1' y2='1'>"
     +"<stop stop-color='#8b5cf6'/><stop offset='1' stop-color='#22d3ee'/></linearGradient></defs>"+s+"</svg>";
   $("netsel").textContent="→ "+r.title.slice(0,60);
@@ -478,17 +492,18 @@ window.__noralTest=function(d){
   window.__inTest=true;window.__lastTest=d;
   NETW=d.net||NETW;
   const tr=d.training||{};
+  const trAttr=LANG!=="tr"?" lang='tr'":"";
   let h="<h1>"+T("test_h")+" · <span>"+esc(d.arch||"")+"</span></h1><div id='rmeta'>"
-    +"<span class='pill'>"+(d.params||"?")+" parametre</span><span class='pill'>tanh → sigmoid</span>"
-    +"<span class='pill'>deterministik · offline</span>"
-    +"<span class='pill'>eğitim: "+(tr.base_pairs||"?")+" çift × "+(tr.base_epochs||"?")+" epoch</span>"
+    +"<span class='pill'>"+(d.params||"?")+" "+esc(T("net_params"))+"</span><span class='pill'>tanh → sigmoid</span>"
+    +"<span class='pill'>"+esc(T("test_det"))+"</span>"
+    +"<span class='pill'>"+esc(T("test_train"))+": "+(tr.base_pairs||"?")+" "+esc(T("test_pairs"))+" × "+(tr.base_epochs||"?")+" "+esc(T("test_epochs"))+"</span>"
     +"<span class='pill'>model v"+(tr.version||"?")+" · "+(tr.clicks||0)+" "+T("st_clicks")+"</span>"
-    +"<span class='pill'>prob "+(tr.passed||"?")+"/"+d.probes.length+"</span>"
+    +"<span class='pill'>"+esc(T("test_probe_pill"))+" "+(tr.passed||"?")+"/"+d.probes.length+"</span>"
     +"<button id='testBtn' onclick='window.__noralPush(LASTREP)'>"+T("test_back")+"</button></div>"
     +"<p style='color:var(--dim);font-size:13px;max-width:640px'>"+T("test_p1")+"</p>"
-    +"<table class='ptable'><thead><tr><th scope='col'>Prob</th><th scope='col'>Girdiler [bm25, cos, auth, başlık, kısa, snip, sayfa, derin, tam, soyad, tümü, nick]</th><th scope='col'>Çıktı</th><th scope='col'>Beklenti</th><th scope='col'>"+T("test_status")+"</th></tr></thead><tbody>"
-    +d.probes.map(p=>"<tr><td><b>"+esc(p.name)+"</b></td><td style='font-variant-numeric:tabular-nums'>["+p.feats.map(f=>f.toFixed(2)).join(", ")+"]</td>"
-      +"<td><b>"+p.output.toFixed(3)+"</b></td><td style='color:var(--dim)'>"+esc(p.expect)+"</td>"
+    +"<table class='ptable'><thead><tr><th scope='col'>"+esc(T("th_probe"))+"</th><th scope='col'>"+esc(T("th_inputs"))+"</th><th scope='col'>"+esc(T("th_output"))+"</th><th scope='col'>"+esc(T("th_expect"))+"</th><th scope='col'>"+esc(T("test_status"))+"</th></tr></thead><tbody>"
+    +d.probes.map(p=>"<tr><td"+trAttr+"><b>"+esc(p.name)+"</b></td><td style='font-variant-numeric:tabular-nums'>["+p.feats.map(f=>f.toFixed(2)).join(", ")+"]</td>"
+      +"<td><b>"+p.output.toFixed(3)+"</b></td><td"+trAttr+" style='color:var(--dim)'>"+esc(p.expect)+"</td>"
       +"<td class='"+(p.pass?"pass":"fail")+"'>"+(p.pass?"PASS":"FAIL")+"</td></tr>").join("")+"</tbody></table>";
   res.innerHTML=h;
 };
@@ -535,14 +550,21 @@ $("gatego").onclick=()=>{const v=$("gatekey").value.trim();if(!v)return;
   try{window.ipc.postMessage(JSON.stringify({cmd:"savekey",service:"nim",key:v}))}catch(e){}
   $("gatekey").value="";GATESKIP=true;$("gate").classList.add("hidden")};
 $("gateskip").onclick=()=>{GATESKIP=true;$("gate").classList.add("hidden")};
-$("keysave").onclick=()=>{const v=$("bravekey").value.trim();if(!v)return;
-  try{window.ipc.postMessage(JSON.stringify({cmd:"savekey",service:$("keysvc").value,key:v}))}catch(e){}
-  $("bravekey").value="";$("keystat").textContent="kaydediliyor…"};
-window.__noralKeys=function(d){if(!d)return;
+function renderKeyStat(){
+  const el=$("keystat");if(!el)return;
+  if(KEY_SAVING){el.textContent=T("key_saving");el.style.color="var(--dim)";return}
+  if(!LASTKEYS){el.textContent=T("key_check");el.style.color="var(--dim)";return}
+  const d=LASTKEYS;
   const on=[];for(const k of ["apinex","brave","exa","tavily","serper","langsearch"])if(d[k])on.push(k);
   let t=(on.length?on.join("+")+" "+T("key_on"):T("key_off"))+(d.saved?" · "+T("key_saved"):"");
-  if(d.nim)t+=" · NIM "+T("key_on");$("keystat").textContent=t;
-  $("keystat").style.color=(on.length||d.nim)?"#34d399":"var(--dim)";
+  if(d.nim)t+=" · NIM "+T("key_on");el.textContent=t;
+  el.style.color=(on.length||d.nim)?"#34d399":"var(--dim)";
+}
+$("keysave").onclick=()=>{const v=$("bravekey").value.trim();if(!v)return;
+  try{window.ipc.postMessage(JSON.stringify({cmd:"savekey",service:$("keysvc").value,key:v}))}catch(e){}
+  $("bravekey").value="";KEY_SAVING=true;renderKeyStat()};
+window.__noralKeys=function(d){if(!d)return;
+  LASTKEYS=d;KEY_SAVING=false;renderKeyStat();
   if(!d.nim&&!GATESKIP)$("gate").classList.remove("hidden")};
 try{window.ipc.postMessage(JSON.stringify({cmd:"keystatus"}))}catch(e){}
 document.querySelectorAll("#deepSeg button").forEach(b=>b.onclick=()=>{
@@ -613,9 +635,9 @@ document.querySelectorAll("#apxSeg button").forEach(x=>x.classList.toggle("on",+
 document.querySelectorAll("#agmodes button").forEach(x=>x.classList.toggle("on",x.getAttribute("data-m")===AGMODE));
 /* ---------- i18n (TR/EN, otomatik sistem dili) ---------- */
 const STR={
-tr:{brand_sub:"araştırma tarayıcısı",tabhead:"SEKMELER",newtab:"+ Yeni sekme",marks:"YER İMLERİ",mark_empty:"henüz im yok — karttaki ★ ile ekle",
-keysave:"Kaydet",key_ph:"API anahtarı",key_check:"anahtarlar denetleniyor…",key_on:"açık",key_off:"hepsi kapalı — anahtar gerekli",key_saved:"kaydedildi",
-t_back:"Geri",t_fwd:"İleri",t_rel:"Yenile",t_home:"Başlangıç",t_split:"Split view (Ctrl+\\)",addr_ph:"URL veya araştırma sorgusu — Enter",
+tr:{brand_sub:"araştırma tarayıcısı",tabhead:"SEKMELER",newtab:"+ Yeni sekme",tab_new:"Yeni sekme",tab_new_sub:"yeni sekme",tab_close:"Kapat",marks:"YER İMLERİ",mark_empty:"henüz im yok — karttaki ★ ile ekle",
+keysave:"Kaydet",key_ph:"API anahtarı",key_check:"anahtarlar denetleniyor…",key_saving:"kaydediliyor…",key_on:"açık",key_off:"hepsi kapalı — anahtar gerekli",key_saved:"kaydedildi",
+t_back:"Geri",t_fwd:"İleri",t_rel:"Yenile",t_home:"Başlangıç",t_split:"Split view (Ctrl+\\)",t_deep:"Tarama derinliği",t_apx:"Apinex web indeksi",addr_ph:"URL veya araştırma sorgusu — Enter",
 hizli:"Hızlı",derin:"Derin",apx2:"$Herzaman",apx1:"$Zayıfken",apx0:"$Kapalı",hst:"HASAT",
 hst_t:"Deneysel hasatçı: gizli gerçek-tarayıcıyla ekran verisi çeker (bot duvarlarını aşar)",agent:"AJAN",agent_t:"Agentic ajan (NIM)",net:"N-AĞ",net_t:"Nöral ağ paneli",
 start_h1:"Nöral <span>araştırma</span> motoru hazır",
@@ -625,22 +647,27 @@ chip1:"<b>40+ kaynak</b> Wiki · GitHub · Stack · HN · npm",chip2:"<b>Derin h
 hint:"URL yaz → site açılır · başka bir şey yaz → nöral sıralama · sekmeye çift tık kapatır · <kbd>Ctrl</kbd>+<kbd>L</kbd> adres · <kbd>Alt</kbd>+<kbd>1..8</kbd> sekme",
 r_searching:"araştırılıyor",r_connect:"canlı kaynaklara bağlanılıyor…",
 p_collect:"Toplama",p_collect_sub:"40+ canlı kaynak",p_score:"Skorlama",p_score_sub:"BM25 + kosinüs + otorite",p_rank:"Sıralama",p_rank_sub:"MMR çeşitlilik",
-m_results:"sonuç",m_candidates:"aday",m_deep:"2 halka derin",m_fast:"hızlı",m_free:"ücretsiz",m_clicks:"tıkla eğitildi",m_test:"Ağ Test Modu",
+m_results:"sonuç",m_candidates:"aday",m_sources:"kaynak",m_deep:"2 halka derin",m_fast:"hızlı",m_free:"ücretsiz",m_cached:"önbellek · ücretsiz",m_clicks:"tıkla eğitildi",m_test:"Ağ Test Modu",
 card_open:"Aç",card_copy:"Kopyala",card_nodesc:"Açıklama yok — sayfayı açıp bakmaya değer.",card_nores:"sonuç vermedi",
+card_score:"skor",card_neural:"nöral",card_classic:"klasik",card_cosine:"kosinüs",card_auth:"otorite",
 off_title:"Çevrimdışı: internete ulaşılamadı, yer tutucu sonuç gösteriliyor. Bağlantını kontrol edip tekrar dene.",
-mode_klasik:"Klasik",mode_noral:"Nöral AI",st_clicks:"tıklama",st_classic:"klasik mod",st_neural:"nöral mod",st_deep:"derin",st_ready:"motor hazır",
+mode_klasik:"Klasik",mode_noral:"Nöral AI",st_clicks:"tıklama",st_classic:"klasik mod",st_neural:"nöral mod",st_deep:"derin",st_ready:"motor hazır",st_working:"motor çalışıyor…",
+err_prefix:"hata",err_core:"Rust çekirdeğe ulaşılamadı.",err_empty:"Boş yanıt.",
 test_h:"Ağ Test Modu",test_back:"Sonuçlara dön",test_status:"Durum",
 test_p1:"Bu ağ 12 özellikle çalışır ve açılışta gömülü tercih çiftiyle eğitildi (pairwise lojistik, backprop). Her tıklaman modeli günceller: tıklanan sonuç, atladıklarının önüne itilir. Bu bir LLM değil; öğrenen sıralayıcı MLP.",
+test_det:"deterministik · offline",test_train:"eğitim",test_pairs:"çift",test_epochs:"epoch",test_probe_pill:"prob",
+th_probe:"Prob",th_inputs:"Girdiler [bm25, cos, auth, başlık, kısa, snip, sayfa, derin, tam, soyad, tümü, nick]",th_output:"Çıktı",th_expect:"Beklenti",
 ag_title:"Ajan Sohbeti",ag_ar:"Araştırma",ag_os:"OSINT",ag_ph:"Ajana sor — webde arar, sayfa okur, sekme açar",ag_send:"Sor",ag_run:"ajan çalışıyor…",ag_free:"ücretsiz hat",ag_empty:"(boş yanıt)",
 gate_h:"NIM anahtarı <span>gerekli</span>",gate_p:"Ajan modu (araştırma + OSINT) NVIDIA NIM ile çalışır. Anahtarın klasör dışına, sadece sana özel alana kaydedilir.",
 gate_ph:"nvapi-...",gate_go:"Kaydet ve başla",gate_skip:"şimdilik atla",
 neural_h:"NÖRAL <span>AĞ</span> · CANLI",neural_leg:"<i style=\"background:#8b5cf6\"></i>pozitif ağırlık &nbsp;<i style=\"background:#22d3ee\"></i>negatif ağırlık<br>parlaklık = aktivasyon · kalınlık = |ağırlık| · bu bir LLM değil, sıralayıcı MLP",
-neural_sel:"Sonucun üstüne gel — aktivasyonları gör.",
+neural_sel:"Sonucun üstüne gel — aktivasyonları gör.",net_params:"parametre",net_score:"nöral skor",
+featn:["BM25","Kosinüs","Otorite","Başlık","Kısalık","Snip","Sayfa","Derin","Tam","Soyad","Tümü","Nick"],
 skip:"Ana içeriğe atla",side_label:"Kenar çubuğu",
 copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi"},
-en:{brand_sub:"research browser",tabhead:"TABS",newtab:"+ New tab",marks:"BOOKMARKS",mark_empty:"no bookmarks yet — add with ★ on cards",
-keysave:"Save",key_ph:"API key",key_check:"checking keys…",key_on:"on",key_off:"all off — key required",key_saved:"saved",
-t_back:"Back",t_fwd:"Forward",t_rel:"Reload",t_home:"Home",t_split:"Split view (Ctrl+\\)",addr_ph:"URL or research query — Enter",
+en:{brand_sub:"research browser",tabhead:"TABS",newtab:"+ New tab",tab_new:"New tab",tab_new_sub:"new tab",tab_close:"Close",marks:"BOOKMARKS",mark_empty:"no bookmarks yet — add with ★ on cards",
+keysave:"Save",key_ph:"API key",key_check:"checking keys…",key_saving:"saving…",key_on:"on",key_off:"all off — key required",key_saved:"saved",
+t_back:"Back",t_fwd:"Forward",t_rel:"Reload",t_home:"Home",t_split:"Split view (Ctrl+\\)",t_deep:"Crawl depth",t_apx:"Apinex web index",addr_ph:"URL or research query — Enter",
 hizli:"Fast",derin:"Deep",apx2:"$Always",apx1:"$IfWeak",apx0:"$Off",hst:"HARVEST",
 hst_t:"Experimental harvester: pulls rendered data with a hidden real browser (beats bot walls)",agent:"AGENT",agent_t:"Agentic agent (NIM)",net:"N-NET",net_t:"Neural net panel",
 start_h1:"Neural <span>research</span> engine ready",
@@ -650,17 +677,22 @@ chip1:"<b>40+ sources</b> Wiki · GitHub · Stack · HN · npm",chip2:"<b>Deep r
 hint:"Type URL → open site · anything else → neural ranking · double-click tab closes · <kbd>Ctrl</kbd>+<kbd>L</kbd> address · <kbd>Alt</kbd>+<kbd>1..8</kbd> tabs",
 r_searching:"researching",r_connect:"connecting to live sources…",
 p_collect:"Collect",p_collect_sub:"40+ live sources",p_score:"Score",p_score_sub:"BM25 + cosine + authority",p_rank:"Rank",p_rank_sub:"MMR diversity",
-m_results:"results",m_candidates:"candidates",m_deep:"2-ring deep",m_fast:"fast",m_free:"free",m_clicks:"click-trained",m_test:"Net Test Mode",
+m_results:"results",m_candidates:"candidates",m_sources:"sources",m_deep:"2-ring deep",m_fast:"fast",m_free:"free",m_cached:"cached · free",m_clicks:"click-trained",m_test:"Net Test Mode",
 card_open:"Open",card_copy:"Copy",card_nodesc:"No description — worth opening.",card_nores:"no results",
+card_score:"score",card_neural:"neural",card_classic:"classic",card_cosine:"cosine",card_auth:"authority",
 off_title:"Offline: no internet reach, showing placeholder results. Check connection and retry.",
-mode_klasik:"Classic",mode_noral:"Neural AI",st_clicks:"clicks",st_classic:"classic mode",st_neural:"neural mode",st_deep:"deep",st_ready:"engine ready",
+mode_klasik:"Classic",mode_noral:"Neural AI",st_clicks:"clicks",st_classic:"classic mode",st_neural:"neural mode",st_deep:"deep",st_ready:"engine ready",st_working:"engine working…",
+err_prefix:"error",err_core:"Could not reach Rust core.",err_empty:"Empty response.",
 test_h:"Net Test Mode",test_back:"Back to results",test_status:"Status",
 test_p1:"This net runs on 12 features, trained at boot on embedded preference pairs (pairwise logistic, backprop). Every click updates it: the clicked result is pushed past the ones you skipped. Not an LLM — a learning ranking MLP.",
+test_det:"deterministic · offline",test_train:"training",test_pairs:"pairs",test_epochs:"epochs",test_probe_pill:"probes",
+th_probe:"Probe",th_inputs:"Inputs [bm25, cos, auth, title, len, snip, page, deep, exact, surname, all, nick]",th_output:"Output",th_expect:"Expected",
 ag_title:"Agent Chat",ag_ar:"Research",ag_os:"OSINT",ag_ph:"Ask the agent — searches web, reads pages, opens tabs",ag_send:"Ask",ag_run:"agent working…",ag_free:"free lane",ag_empty:"(empty answer)",
 gate_h:"NIM key <span>required</span>",gate_p:"Agent mode (research + OSINT) runs on NVIDIA NIM. Your key is stored outside the folder, only for you.",
 gate_ph:"nvapi-...",gate_go:"Save and start",gate_skip:"skip for now",
 neural_h:"NEURAL <span>NET</span> · LIVE",neural_leg:"<i style=\"background:#8b5cf6\"></i>positive weight &nbsp;<i style=\"background:#22d3ee\"></i>negative weight<br>brightness = activation · width = |weight| · not an LLM, a ranking MLP",
-neural_sel:"Hover a result — see activations.",
+neural_sel:"Hover a result — see activations.",net_params:"parameters",net_score:"neural score",
+featn:["BM25","Cosine","Authority","Title","Length","Snip","Page","Deep","Exact","Surname","All","Nick"],
 skip:"Skip to main content",side_label:"Sidebar",
 copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed"}};
 let LANG="tr";
@@ -700,7 +732,7 @@ function applyLang(){
   $("keysave").textContent=T("keysave");
   $("bravekey").placeholder=T("key_ph");
   $("back").title=T("t_back");$("fwd").title=T("t_fwd");$("rel").title=T("t_rel");$("home").title=T("t_home");
-  $("splitBtn").title=T("t_split");$("hstBtn").title=T("hst_t");$("agentBtn").title=T("agent_t");$("netBtn").title=T("net_t");
+  $("splitBtn").title=T("t_split");$("deepSeg").title=T("t_deep");$("apxSeg").title=T("t_apx");$("hstBtn").title=T("hst_t");$("agentBtn").title=T("agent_t");$("netBtn").title=T("net_t");
   $("addr").placeholder=T("addr_ph");
   const ds=document.querySelectorAll("#deepSeg button");if(ds[0])ds[0].textContent=T("hizli");if(ds[1])ds[1].textContent=T("derin");
   const as2=document.querySelectorAll("#apxSeg button");if(as2[0])as2[0].textContent=T("apx2");if(as2[1])as2[1].textContent=T("apx1");if(as2[2])as2[2].textContent=T("apx0");
@@ -718,13 +750,16 @@ function applyLang(){
   const nh=$("neuralTitle");if(nh)nh.innerHTML=T("neural_h");
   const nl=document.querySelector("#neural .legend");if(nl)nl.innerHTML=T("neural_leg");
   const nsel=$("netsel");if(nsel&&!nsel.dataset.live)nsel.textContent=T("neural_sel");
-  if(!$("stxt").dataset.live)$("stxt").textContent=T("st_ready");
+  renderStatus();
+  renderKeyStat();
+  renderNetArch();
   const gh=document.querySelector("#gatecard h2");if(gh)gh.innerHTML=T("gate_h");
   const gp=document.querySelector("#gatecard p");if(gp)gp.textContent=T("gate_p");
   $("gatekey").placeholder=T("gate_ph");$("gatego").textContent=T("gate_go");$("gateskip").textContent=T("gate_skip");
-  renderMarks();renderRecent();
+  render();renderMarks();renderRecent();
   if(window.__inTest&&window.__lastTest)window.__noralTest(window.__lastTest);
   else if(LASTREP&&S.view==="research")window.__noralPush(LASTREP);
+  if(LASTNET&&NETW)drawNet(LASTNET);
 }
 $("langBtn").onclick=()=>{LANG=LANG==="tr"?"en":"tr";
   try{localStorage.setItem("noral_lang",LANG)}catch(e){}
