@@ -21,6 +21,7 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;
              radial-gradient(800px 420px at 88% 108%,rgba(34,211,238,.10),transparent 60%);}
 ::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:#26314a;border-radius:8px;border:2px solid var(--bg)}
 button{font:inherit;color:inherit}
+:is(button,a,input,select,textarea,[tabindex]):focus-visible{outline:2px solid var(--acc2);outline-offset:2px}
 /* ---------- sidebar ---------- */
 #side{width:248px;flex:none;background:var(--panel);backdrop-filter:blur(18px);border-right:1px solid var(--line);
   display:flex;flex-direction:column;padding:14px 12px;gap:12px;z-index:2}
@@ -30,25 +31,26 @@ button{font:inherit;color:inherit}
 #brand small{display:block;font-size:10px;letter-spacing:.08em;color:var(--dim);font-weight:400}
 #tabhead{font-size:10.5px;letter-spacing:.14em;color:var(--dim);padding:2px 8px;display:flex;justify-content:space-between;align-items:center}
 #tabcount{background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:10px;padding:0 8px;font-size:10.5px}
-#tabs{display:flex;flex-direction:column;gap:7px;overflow-y:auto;flex:1;padding:2px}
-.tab{display:flex;align-items:center;gap:9px;background:rgba(255,255,255,.028);border:1px solid var(--line);
-  border-radius:11px;padding:8px 9px;cursor:pointer;transition:.16s;min-width:0}
+#tabs{display:flex;flex-direction:column;gap:7px;overflow-y:auto;flex:1;padding:4px}
+.tab{display:flex;align-items:center;gap:4px;background:rgba(255,255,255,.028);border:1px solid var(--line);
+  border-radius:11px;padding:3px 6px 3px 3px;transition:.16s;min-width:0}
 .tab:hover{border-color:var(--line2);transform:translateX(1px)}
 .tab.on{border:1px solid transparent;background:linear-gradient(rgba(20,28,46,.92),rgba(20,28,46,.92)) padding-box,var(--grad) border-box}
+.tabbtn{flex:1;min-width:0;display:flex;align-items:center;gap:9px;border:0;background:none;padding:5px 6px;border-radius:8px;cursor:pointer;text-align:left}
 .avatar{flex:none;width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center;
   font-size:12px;font-weight:700;color:#fff}
-.tab .tt{min-width:0;flex:1}
-.tab .tt div{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tab .tt{min-width:0;flex:1;display:block}
+.tab .tt .ttitle{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tab .tt small{display:block;font-size:10.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tab .x{flex:none;border:0;background:none;color:var(--dim);cursor:pointer;font-size:13px;padding:2px 5px;border-radius:6px;opacity:0}
-.tab:hover .x{opacity:1}.tab .x:hover{color:#ff7b7b;background:rgba(255,80,80,.1)}
+.tab .x{flex:none;border:0;background:none;color:var(--dim);cursor:pointer;font-size:13px;min-width:24px;min-height:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;opacity:.65;transition:color .15s,background .15s}
+.tab:hover .x,.tab:focus-within .x,.tab .x:hover,.tab .x:focus-visible{opacity:1}.tab .x:hover{color:#ff7b7b;background:rgba(255,80,80,.1)}
 #newtab{background:transparent;border:1px dashed var(--line2);color:var(--dim);border-radius:11px;padding:9px;cursor:pointer;transition:.18s}
 #newtab:hover{color:var(--txt);border-color:var(--acc1)}
 #status{font-size:11px;color:var(--dim);display:flex;align-items:center;gap:7px;padding:4px 8px}
 #keys{border-top:1px solid var(--line);padding-top:10px}
 #keyrow{display:flex;gap:6px}
-#keysvc{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;color:var(--txt);font-size:11.5px;padding:7px 4px;outline:none;max-width:82px}
-#bravekey{flex:1;min-width:0;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;color:var(--txt);font-size:11.5px;padding:7px 9px;outline:none}
+#keysvc{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;color:var(--txt);font-size:11.5px;padding:7px 4px;max-width:82px}
+#bravekey{flex:1;min-width:0;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;color:var(--txt);font-size:11.5px;padding:7px 9px}
 #bravekey:focus{border-color:var(--acc1)}
 #keysave{background:rgba(255,255,255,.05);border:1px solid var(--line2);border-radius:8px;font-size:11.5px;padding:7px 11px;cursor:pointer}
 #keysave:hover{border-color:var(--acc1)}
@@ -65,7 +67,7 @@ button{font:inherit;color:inherit}
 .bubble .steps{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
 .stepchip{font-size:10.5px;border:1px solid var(--line2);border-radius:12px;padding:2px 9px;color:var(--acc2);background:rgba(34,211,238,.05)}
 #ainput{display:flex;gap:8px;padding-top:12px}
-#amsg{flex:1;background:rgba(255,255,255,.045);border:1px solid var(--line);border-radius:12px;color:var(--txt);font:inherit;font-size:14px;padding:11px 14px;outline:none}
+#amsg{flex:1;background:rgba(255,255,255,.045);border:1px solid var(--line);border-radius:12px;color:var(--txt);font:inherit;font-size:14px;padding:11px 14px}
 #amsg:focus{border-color:var(--acc1)}
 #asend{background:var(--grad);border:0;border-radius:11px;color:#fff;font-weight:700;padding:10px 22px;cursor:pointer}
 /* ---------- giriş kapısı ---------- */
@@ -74,9 +76,9 @@ button{font:inherit;color:inherit}
 #gatecard h2{font-size:19px;margin-bottom:8px}
 #gatecard h2 span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 #gatecard p{font-size:12.5px;color:var(--dim);margin-bottom:14px}
-#gatekey{width:100%;background:rgba(255,255,255,.05);border:1px solid var(--line2);border-radius:10px;color:var(--txt);font-size:13px;padding:10px 12px;outline:none;margin-bottom:10px}
+#gatekey{width:100%;background:rgba(255,255,255,.05);border:1px solid var(--line2);border-radius:10px;color:var(--txt);font-size:13px;padding:10px 12px;margin-bottom:10px}
 #gatego{width:100%;background:var(--grad);border:0;border-radius:10px;color:#fff;font-weight:700;padding:11px;cursor:pointer;font-size:14px}
-#gateskip{background:none;border:0;color:var(--dim);font-size:12px;margin-top:10px;cursor:pointer}
+#gateskip{background:none;border:0;color:var(--dim);font-size:12px;margin-top:10px;cursor:pointer;min-width:24px;min-height:28px;padding:6px 12px;border-radius:8px}
 #gateskip:hover{color:var(--txt)}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--grad);box-shadow:0 0 8px rgba(139,92,246,.8);animation:pulse 2.4s infinite}
 @keyframes pulse{50%{opacity:.45}}
@@ -141,16 +143,16 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 .bubble a{word-break:break-all}
 .ptable td{overflow-wrap:anywhere;word-break:break-word}
 #rmeta .src{max-width:230px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#marks{overflow-y:auto;max-height:32%;padding:2px}
-.mark{display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.028);border:1px solid var(--line);
-  border-radius:10px;padding:7px 9px;margin-bottom:6px;cursor:pointer;font-size:12px;min-width:0}
+#marks{overflow-y:auto;max-height:32%;padding:4px}
+.mark{display:flex;align-items:center;gap:4px;background:rgba(255,255,255,.028);border:1px solid var(--line);
+  border-radius:10px;padding:3px 6px 3px 3px;margin-bottom:6px;font-size:12px;min-width:0}
 .mark:hover{border-color:var(--line2)}
-.mark span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mark .x{flex:none;border:0;background:none;color:var(--dim);cursor:pointer;font-size:12px;padding:1px 5px;border-radius:6px;opacity:0}
-.mark:hover .x{opacity:1}.mark .x:hover{color:#ff7b7b;background:rgba(255,80,80,.1)}
+.markbtn{flex:1;min-width:0;border:0;background:none;text-align:left;cursor:pointer;padding:4px 6px;border-radius:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mark .x{flex:none;border:0;background:none;color:var(--dim);cursor:pointer;font-size:12px;min-width:24px;min-height:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;opacity:.65;transition:color .15s,background .15s}
+.mark:hover .x,.mark:focus-within .x,.mark .x:hover,.mark .x:focus-visible{opacity:1}.mark .x:hover{color:#ff7b7b;background:rgba(255,80,80,.1)}
 .markempty{font-size:11px;color:var(--dim);padding:2px 8px}
 #recent{margin-top:2px}
-#recent .chip{cursor:pointer}
+#recent .chip{cursor:pointer;min-height:28px}
 #recent .chip:hover{border-color:var(--acc1);color:var(--txt)}
 .scorebar{height:5px;border-radius:4px;background:rgba(255,255,255,.07);margin:11px 0 8px;overflow:hidden}
 .scorebar i{display:block;height:100%;background:var(--grad);border-radius:4px}
@@ -158,8 +160,9 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 .detail b{color:var(--txt);font-variant-numeric:tabular-nums}
 .srcchip{font-size:10.5px;font-weight:700;letter-spacing:.04em;border:1px solid var(--line2);border-radius:12px;padding:2px 9px;color:var(--acc2)}
 .actions{margin-left:auto;display:flex;gap:7px}
-.actions button{font-size:12px;border-radius:9px;padding:6px 13px;cursor:pointer;border:1px solid var(--line2);background:rgba(255,255,255,.04);transition:.15s}
+.actions button{font-size:12px;border-radius:9px;padding:6px 13px;min-width:24px;min-height:28px;cursor:pointer;border:1px solid var(--line2);background:rgba(255,255,255,.04);transition:border-color .15s,background .15s,color .15s}
 .actions button:hover{border-color:var(--acc1)}
+.actions button.pinned{border-color:var(--acc2);color:var(--acc2);background:rgba(34,211,238,.12)}
 .actions button.go{background:var(--grad);border:0;color:#fff;font-weight:700}
 .skel{border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:12px;background:linear-gradient(100deg,rgba(255,255,255,.02) 40%,rgba(255,255,255,.06) 50%,rgba(255,255,255,.02) 60%);background-size:200% 100%;animation:sh 1.3s infinite}
 @keyframes sh{to{background-position:-200% 0}}
@@ -191,8 +194,9 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 #testBtn:hover{filter:brightness(1.2)}
 .modeseg{display:inline-flex;border:1px solid var(--line2);border-radius:10px;overflow:hidden}
 .modeseg button{background:transparent;border:0;color:var(--dim);font-size:12px;padding:6px 14px;cursor:pointer}
+.modeseg button:focus-visible{outline-offset:-2px}
 .modeseg button.on{background:var(--grad);color:#fff;font-weight:700}
-.copybtn{font-size:11px;border-radius:8px;padding:5px 11px;cursor:pointer;border:1px solid var(--line2);background:rgba(255,255,255,.04);transition:.15s}
+.copybtn{font-size:11px;border-radius:8px;padding:5px 11px;cursor:pointer;border:1px solid var(--line2);background:rgba(255,255,255,.04);transition:border-color .15s,background .15s,color .15s}
 .copybtn:hover{border-color:var(--acc1)}
 </style>
 </head>
@@ -214,7 +218,7 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
   <div id="tabhead" style="margin-top:2px"><span id="markhead">YER İMLERİ</span></div>
   <div id="marks"></div>
   <div id="status"><span class="dot"></span><span id="stxt">motor hazır · mlp-12-48-28-1</span></div>
-  <div id="keys"><div id="keyrow"><select id="keysvc"><option value="apinex">Apinex</option><option value="nim">NIM</option><option value="brave">Brave</option><option value="exa">Exa</option><option value="tavily">Tavily</option><option value="serper">Serper</option><option value="langsearch">LangSearch</option></select><input id="bravekey" type="password" placeholder="API anahtarı" autocomplete="off"><button id="keysave">Kaydet</button></div><div id="keystat">anahtarlar denetleniyor…</div></div>
+  <div id="keys"><div id="keyrow"><select id="keysvc" aria-label="API sağlayıcı"><option value="apinex">Apinex</option><option value="nim">NIM</option><option value="brave">Brave</option><option value="exa">Exa</option><option value="tavily">Tavily</option><option value="serper">Serper</option><option value="langsearch">LangSearch</option></select><input id="bravekey" type="password" placeholder="API anahtarı" aria-label="API anahtarı" autocomplete="off"><button type="button" id="keysave">Kaydet</button></div><div id="keystat">anahtarlar denetleniyor…</div></div>
 </aside>
 <div id="main">
   <div id="bar">
@@ -222,7 +226,7 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
     <button class="navbtn" id="fwd" title="İleri">→</button>
     <button class="navbtn" id="rel" title="Yenile">⟳</button>
     <button class="navbtn" id="home" title="Başlangıç">⌂</button>
-    <div id="omnibox"><span id="nbadge">N</span><input id="addr" placeholder="URL veya araştırma sorgusu — Enter" spellcheck="false" autocomplete="off"></div>
+    <div id="omnibox"><span id="nbadge">N</span><input id="addr" placeholder="URL veya araştırma sorgusu — Enter" aria-label="URL veya araştırma sorgusu" spellcheck="false" autocomplete="off"></div>
     <button class="navbtn off" id="splitBtn" title="Split view (Ctrl+\)">⫿</button>
     <span class="modeseg" id="deepSeg" title="Tarama derinliği"><button data-d="0">Hızlı</button><button data-d="1" class="on">Derin</button></span>
     <span class="modeseg" id="apxSeg" title="Apinex web indeksi"><button data-a="2">$Herzaman</button><button data-a="1" class="on">$Zayıfken</button><button data-a="0">$Kapalı</button></span>
@@ -242,7 +246,7 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
         </svg>
         <h1>Nöral <span>araştırma</span> motoru hazır</h1>
         <p>Üç kaynaktan canlı toplar, BM25 + kosinüs benzerliği + otorite ile skorlar, MMR ile çeşitlendirir. Her sonucun skor dökümünü kartta görürsün.</p>
-        <div id="bigsearch"><input id="bigq" placeholder="Ne araştırmak istiyorsun?" spellcheck="false" autocomplete="off"><button id="biggo">Ara</button></div>
+        <div id="bigsearch"><input id="bigq" placeholder="Ne araştırmak istiyorsun?" aria-label="Ne araştırmak istiyorsun?" spellcheck="false" autocomplete="off"><button type="button" id="biggo">Ara</button></div>
         <div class="chips"><span class="chip"><b>40+ kaynak</b> Wiki · GitHub · Stack · HN · npm</span><span class="chip"><b>Derin halka</b> sayfa-içi linkler</span><span class="chip"><b>MLP 12-48-28-1</b> nöral sıralayıcı</span></div>
         <div class="chips" id="recent"></div>
         <div id="keys"><kbd>Ctrl</kbd>+<kbd>K</kbd> adres çubuğu · <kbd>Ctrl</kbd>+<kbd>T</kbd> sekme · <kbd>Ctrl</kbd>+<kbd>\</kbd> split · <kbd>Esc</kbd> kapat</div>
@@ -258,7 +262,7 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
       <span class="pill">nemotron-3-super · agentic</span>
     </div>
     <div id="amsgs"></div>
-    <div id="ainput"><input id="amsg" placeholder="Ajana sor — webde arar, sayfa okur, sekme açar" autocomplete="off" spellcheck="false"><button id="asend">Sor</button></div>
+    <div id="ainput"><input id="amsg" placeholder="Ajana sor — webde arar, sayfa okur, sekme açar" aria-label="Ajana sor" autocomplete="off" spellcheck="false"><button type="button" id="asend">Sor</button></div>
   </div>
   <aside id="neural" class="hidden">
     <h3>NÖRAL <span>AĞ</span> · CANLI</h3>
@@ -274,9 +278,9 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
   <div id="gatecard">
     <h2>NIM anahtarı <span>gerekli</span></h2>
     <p>Ajan modu (araştırma + OSINT) NVIDIA NIM ile çalışır. Anahtarın klasör dışına, sadece sana özel alana kaydedilir.</p>
-    <input id="gatekey" type="password" placeholder="nvapi-..." autocomplete="off">
-    <button id="gatego">Kaydet ve başla</button><br>
-    <button id="gateskip">şimdilik atla</button>
+    <input id="gatekey" type="password" placeholder="nvapi-..." aria-label="NVIDIA NIM API anahtarı" autocomplete="off">
+    <button type="button" id="gatego">Kaydet ve başla</button><br>
+    <button type="button" id="gateskip">şimdilik atla</button>
   </div>
 </aside>
 <script>
@@ -310,28 +314,55 @@ function setView(v){S.view=v;
 function addTab(){S.tabs.forEach(x=>x.on=false);
   const t={id:S.seq++,url:"about:blank",title:"Yeni sekme",on:true,hist:["about:blank"],hi:0};
   S.tabs.push(t);render();openUrl("about:blank",false);return t}
-function switchTab(t){S.tabs.forEach(x=>x.on=(x===t));render();openUrl(t.url,false)}
+function switchTab(t){
+  const hadFocus=$("tabs").contains(document.activeElement);
+  S.tabs.forEach(x=>x.on=(x===t));
+  render();openUrl(t.url,false);
+  if(hadFocus){
+    const idx=S.tabs.indexOf(t);
+    const btn=$("tabs").querySelectorAll(".tabbtn")[idx];
+    if(btn)btn.focus();
+  }
+}
 function render(){
   $("tabcount").textContent=S.tabs.length;
   const box=$("tabs");box.innerHTML="";
   S.tabs.forEach(t=>{const d=document.createElement("div");
-    d.className="tab"+(t.on?" on":"");d.title=t.url;
+    d.className="tab"+(t.on?" on":"");
     const h=host(t.url),ch=(t.url==="about:blank"?"✦":h[0].toUpperCase());
-    d.innerHTML='<span class="avatar" style="background:'+avColor(h)+'">'+esc(ch)+'</span><span class="tt"><div></div><small></small></span><button class="x" title="Kapat">✕</button>';
-    d.querySelector(".tt div").textContent=t.title;d.querySelector(".tt small").textContent=t.url==="about:blank"?"yeni sekme":t.url;
-    d.onclick=()=>switchTab(t);
-    d.ondblclick=e=>{e.stopPropagation();closeTab(t)};
-    d.onauxclick=e=>{if(e.button===1){e.preventDefault();closeTab(t)}};
-    d.querySelector(".x").onclick=e=>{e.stopPropagation();closeTab(t)};
+    const btn=document.createElement("button");
+    btn.type="button";btn.className="tabbtn";btn.title=t.url;
+    if(t.on)btn.setAttribute("aria-current","page");
+    btn.innerHTML='<span class="avatar" aria-hidden="true" style="background:'+avColor(h)+'">'+esc(ch)+'</span><span class="tt"><span class="ttitle"></span><small></small></span>';
+    btn.querySelector(".ttitle").textContent=t.title;
+    btn.querySelector("small").textContent=t.url==="about:blank"?"yeni sekme":t.url;
+    btn.onclick=()=>switchTab(t);
+    btn.ondblclick=e=>{e.stopPropagation();closeTab(t)};
+    btn.onauxclick=e=>{if(e.button===1){e.preventDefault();closeTab(t)}};
+    const x=document.createElement("button");
+    x.type="button";x.className="x";x.textContent="✕";
+    const cl=T("close_tab").replace("{t}",t.title);
+    x.setAttribute("aria-label",cl);x.title=cl;
+    x.onclick=e=>{e.stopPropagation();closeTab(t)};
+    d.appendChild(btn);d.appendChild(x);
     box.appendChild(d)});
   const b=$("back"),f=$("fwd"),t=curTab();
   const canB=!!(t&&t.hi>0), canF=!!(t&&t.hi<t.hist.length-1);
   b.style.opacity=canB?1:.35;f.style.opacity=canF?1:.35;
 }
-function closeTab(t){S.tabs=S.tabs.filter(x=>x!==t);
+function closeTab(t){
+  const idx=S.tabs.indexOf(t);
+  const hadFocus=$("tabs").contains(document.activeElement);
+  S.tabs=S.tabs.filter(x=>x!==t);
   if(!S.tabs.length)S.tabs.push({id:S.seq++,url:"about:blank",title:"Yeni sekme",on:true,hist:["about:blank"],hi:0});
-  if(!curTab())S.tabs[S.tabs.length-1].on=true;
-  render();openUrl(curTabUrl(),false)}
+  if(!curTab())S.tabs[Math.min(Math.max(idx,0),S.tabs.length-1)].on=true;
+  render();openUrl(curTabUrl(),false);
+  if(hadFocus){
+    const btns=$("tabs").querySelectorAll(".tabbtn");
+    const target=btns[Math.min(Math.max(idx,0),btns.length-1)]||$("newtab");
+    if(target)target.focus();
+  }
+}
 function openUrl(url,push){
   if(push===undefined)push=true;
   let t=curTab();
@@ -403,13 +434,24 @@ window.__noralPush=function(rep){
     +"<span>klasik <b>"+r.detail.classic_norm+"</b></span>"
     +"<span>BM25 <b>"+r.detail.bm25+"</b></span><span>kosinüs <b>"+r.detail.cosine+"</b></span>"
     +"<span>otorite <b>"+r.detail.authority+"</b></span>"+(r.detail.mmr_penalty<1?"<span>MMR <b>×"+r.detail.mmr_penalty+"</b></span>":"")
-     +"<span class='actions'><button class='copybtn' data-c='"+i+"'>"+T("card_copy")+"</button><button class='copybtn' data-b='"+i+"'>★</button><button class='go' data-u=\""+esc(r.url)+"\" data-i='"+i+"'>"+T("card_open")+"</button></span></div>"
+     +"<span class='actions'><button type='button' class='copybtn pinbtn' data-p='"+i+"' aria-pressed='false' aria-label=\""+esc(T("card_pin_aria").replace("{t}",r.title))+"\">"+T("card_pin")+"</button><button type='button' class='copybtn' data-c='"+i+"'>"+T("card_copy")+"</button><button type='button' class='copybtn' data-b='"+i+"' aria-label=\""+esc(T("card_mark_aria").replace("{t}",r.title))+"\">★</button><button type='button' class='go' data-u=\""+esc(r.url)+"\" data-i='"+i+"'>"+T("card_open")+"</button></span></div>"
     +"</div></div></div>"}).join("");
   res.innerHTML=h;
   res.querySelectorAll("[data-u]").forEach(a=>a.onclick=e=>{e.preventDefault();e.stopPropagation();
     const card=a.closest(".card"), i=card?+card.getAttribute("data-i"):0, r=rep.results[i];
     if(r)sendClick(r,rep.results.slice(0,i));
     window.__noralOpen(a.getAttribute("data-u"))});
+  res.querySelectorAll("[data-p]").forEach(b=>b.onclick=e=>{e.stopPropagation();
+    const i=+b.getAttribute("data-p"), r=rep.results[i];
+    if(!r)return;
+    PINNED=(PINNED===i)?null:i;
+    res.querySelectorAll("[data-p]").forEach(btn=>{
+      const on=+btn.getAttribute("data-p")===PINNED;
+      btn.setAttribute("aria-pressed",on?"true":"false");
+      btn.classList.toggle("pinned",on);
+    });
+    if(PINNED!=null)drawNet(r);
+  });
   res.querySelectorAll("[data-b]").forEach(b=>b.onclick=e=>{e.stopPropagation();
     const r=rep.results[+b.getAttribute("data-b")];if(!r)return;
     const m=getMarks();if(!m.some(k=>k.u===r.url))m.unshift({t:r.title,u:r.url,s:r.source});
@@ -423,7 +465,7 @@ window.__noralPush=function(rep){
     if(LASTREP)window.__noralPush(LASTREP)});
   res.querySelectorAll(".card").forEach(c=>{const i=+c.getAttribute("data-i");const r=rep.results[i];
     c.onmouseenter=()=>{if(PINNED==null)drawNet(r)};
-    c.onclick=()=>{PINNED=i;drawNet(r)};
+    c.addEventListener("focusin",()=>{if(PINNED==null)drawNet(r)});
   });
   if(rep.results[0]&&PINNED==null)drawNet(rep.results[0]);
 };
@@ -628,7 +670,9 @@ gate_h:"NIM anahtarı <span>gerekli</span>",gate_p:"Ajan modu (araştırma + OSI
 gate_ph:"nvapi-...",gate_go:"Kaydet ve başla",gate_skip:"şimdilik atla",
 neural_h:"NÖRAL <span>AĞ</span> · CANLI",neural_leg:"<i style=\"background:#8b5cf6\"></i>pozitif ağırlık &nbsp;<i style=\"background:#22d3ee\"></i>negatif ağırlık<br>parlaklık = aktivasyon · kalınlık = |ağırlık| · bu bir LLM değil, sıralayıcı MLP",
 neural_sel:"Sonucun üstüne gel — aktivasyonları gör.",
-copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi"},
+copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi",
+close_tab:"{t} sekmesini kapat",remove_mark:"{t} yer imini kaldır",
+card_pin:"Sabitle",card_pin_aria:"Sabitle: {t} nöral görünümü",card_mark_aria:"{t} yer imlerine ekle",keysvc_aria:"API sağlayıcı"},
 en:{brand_sub:"research browser",tabhead:"TABS",newtab:"+ New tab",marks:"BOOKMARKS",mark_empty:"no bookmarks yet — add with ★ on cards",
 keysave:"Save",key_ph:"API key",key_check:"checking keys…",key_on:"on",key_off:"all off — key required",key_saved:"saved",
 t_back:"Back",t_fwd:"Forward",t_rel:"Reload",t_home:"Home",t_split:"Split view (Ctrl+\\)",addr_ph:"URL or research query — Enter",
@@ -652,7 +696,9 @@ gate_h:"NIM key <span>required</span>",gate_p:"Agent mode (research + OSINT) run
 gate_ph:"nvapi-...",gate_go:"Save and start",gate_skip:"skip for now",
 neural_h:"NEURAL <span>NET</span> · LIVE",neural_leg:"<i style=\"background:#8b5cf6\"></i>positive weight &nbsp;<i style=\"background:#22d3ee\"></i>negative weight<br>brightness = activation · width = |weight| · not an LLM, a ranking MLP",
 neural_sel:"Hover a result — see activations.",
-copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed"}};
+copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed",
+close_tab:"Close {t} tab",remove_mark:"Remove {t} bookmark",
+card_pin:"Pin",card_pin_aria:"Pin {t} neural view",card_mark_aria:"Bookmark {t}",keysvc_aria:"API provider"}};
 let LANG="tr";
 try{const l=localStorage.getItem("noral_lang");
   if(l==="tr"||l==="en")LANG=l;
@@ -665,18 +711,30 @@ function setMarks(m){try{localStorage.setItem("noral_marks",JSON.stringify(m.sli
 function renderMarks(){const box=$("marks");if(!box)return;box.innerHTML="";
   const m=getMarks();
   if(!m.length){const d=document.createElement("div");d.className="markempty";d.textContent=T("mark_empty");box.appendChild(d);return}
-  m.forEach((k,i)=>{const d=document.createElement("div");d.className="mark";d.title=k.u;
-    const s=document.createElement("span");s.textContent=k.t||k.u;d.appendChild(s);
-    const x=document.createElement("button");x.className="x";x.textContent="✕";
-    x.onclick=e=>{e.stopPropagation();const a=getMarks();a.splice(i,1);setMarks(a);renderMarks();
-      try{$("stxt").textContent=T("unmarked")}catch(_){}};
-    d.appendChild(x);d.onclick=()=>window.__noralOpen(k.u);box.appendChild(d)});}
+  m.forEach((k,i)=>{const d=document.createElement("div");d.className="mark";
+    const label=k.t||k.u;
+    const btn=document.createElement("button");btn.type="button";btn.className="markbtn";btn.title=k.u;btn.textContent=label;
+    btn.onclick=()=>window.__noralOpen(k.u);
+    const x=document.createElement("button");x.type="button";x.className="x";x.textContent="✕";
+    const rl=T("remove_mark").replace("{t}",label);
+    x.setAttribute("aria-label",rl);x.title=rl;
+    x.onclick=e=>{e.stopPropagation();
+      const hadFocus=$("marks").contains(document.activeElement);
+      const a=getMarks();a.splice(i,1);setMarks(a);renderMarks();
+      try{$("stxt").textContent=T("unmarked")}catch(_){}
+      if(hadFocus){
+        const btns=$("marks").querySelectorAll(".markbtn");
+        const target=btns[Math.min(i,btns.length-1)]||$("newtab");
+        if(target)target.focus();
+      }
+    };
+    d.appendChild(btn);d.appendChild(x);box.appendChild(d)});}
 function getRecent(){try{return JSON.parse(localStorage.getItem("noral_recent")||"[]")}catch(e){return[]}}
 function pushRecent(q){q=String(q||"").trim();if(!q)return;
   try{const r=getRecent().filter(x=>x!==q);r.unshift(q);localStorage.setItem("noral_recent",JSON.stringify(r.slice(0,8)))}catch(e){}
   renderRecent();}
 function renderRecent(){const box=$("recent");if(!box)return;box.innerHTML="";
-  getRecent().slice(0,8).forEach(q=>{const c=document.createElement("span");c.className="chip";c.textContent="↻ "+q;
+  getRecent().slice(0,8).forEach(q=>{const c=document.createElement("button");c.type="button";c.className="chip";c.textContent="↻ "+q;
     c.onclick=()=>doResearch(q);box.appendChild(c)});}
 function applyLang(){
   document.documentElement.lang=LANG;
@@ -686,29 +744,31 @@ function applyLang(){
   $("markhead").textContent=T("marks");
   $("newtab").textContent=T("newtab");
   $("keysave").textContent=T("keysave");
-  $("bravekey").placeholder=T("key_ph");
+  $("keysvc").setAttribute("aria-label",T("keysvc_aria"));
+  $("bravekey").placeholder=T("key_ph");$("bravekey").setAttribute("aria-label",T("key_ph"));
   $("back").title=T("t_back");$("fwd").title=T("t_fwd");$("rel").title=T("t_rel");$("home").title=T("t_home");
   $("splitBtn").title=T("t_split");$("hstBtn").title=T("hst_t");$("agentBtn").title=T("agent_t");$("netBtn").title=T("net_t");
-  $("addr").placeholder=T("addr_ph");
+  $("addr").placeholder=T("addr_ph");$("addr").setAttribute("aria-label",T("addr_ph"));
   const ds=document.querySelectorAll("#deepSeg button");if(ds[0])ds[0].textContent=T("hizli");if(ds[1])ds[1].textContent=T("derin");
   const as2=document.querySelectorAll("#apxSeg button");if(as2[0])as2[0].textContent=T("apx2");if(as2[1])as2[1].textContent=T("apx1");if(as2[2])as2[2].textContent=T("apx0");
   $("hstBtn").textContent=T("hst");$("agentBtn").textContent=T("agent");$("netBtn").textContent=T("net");
   $("start").querySelector("h1").innerHTML=T("start_h1");
   $("start").querySelector("p").textContent=T("start_p");
-  $("bigq").placeholder=T("big_ph");$("biggo").textContent=T("big_go");
+  $("bigq").placeholder=T("big_ph");$("bigq").setAttribute("aria-label",T("big_ph"));$("biggo").textContent=T("big_go");
   const chips=document.querySelectorAll("#start .chips:not(#recent) span");
   if(chips[0])chips[0].innerHTML=T("chip1");if(chips[1])chips[1].innerHTML=T("chip2");if(chips[2])chips[2].innerHTML=T("chip3");
   const kl=document.querySelectorAll("#keys");if(kl[1])kl[1].innerHTML=T("hint");
   $("hint").innerHTML=T("hint");
   const am=document.querySelectorAll("#agmodes button");if(am[0])am[0].textContent=T("ag_ar");if(am[1])am[1].textContent=T("ag_os");
-  $("amsg").placeholder=T("ag_ph");$("asend").textContent=T("ag_send");
+  $("amsg").placeholder=T("ag_ph");$("amsg").setAttribute("aria-label",T("ag_ph"));$("asend").textContent=T("ag_send");
   const nh=document.querySelector("#neural h3");if(nh)nh.innerHTML=T("neural_h");
   const nl=document.querySelector("#neural .legend");if(nl)nl.innerHTML=T("neural_leg");
   const nsel=$("netsel");if(nsel&&!nsel.dataset.live)nsel.textContent=T("neural_sel");
   if(!$("stxt").dataset.live)$("stxt").textContent=T("st_ready");
   const gh=document.querySelector("#gatecard h2");if(gh)gh.innerHTML=T("gate_h");
   const gp=document.querySelector("#gatecard p");if(gp)gp.textContent=T("gate_p");
-  $("gatekey").placeholder=T("gate_ph");$("gatego").textContent=T("gate_go");$("gateskip").textContent=T("gate_skip");
+  $("gatekey").placeholder=T("gate_ph");$("gatekey").setAttribute("aria-label",T("gate_ph"));$("gatego").textContent=T("gate_go");$("gateskip").textContent=T("gate_skip");
+  if(S.tabs.length)render();
   renderMarks();renderRecent();
   if(window.__inTest&&window.__lastTest)window.__noralTest(window.__lastTest);
   else if(LASTREP&&S.view==="research")window.__noralPush(LASTREP);
