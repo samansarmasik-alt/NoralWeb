@@ -213,19 +213,30 @@ fn spin(mesaj: &str) -> (std::thread::JoinHandle<()>, Arc<AtomicBool>) {
     (h, stop)
 }
 
-fn open_url(u: &str) {
+fn open_url(u: &str) -> Result<(), String> {
+    let validated = fetch::validate_http_url(u).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("cmd").args(["/C", "start", "", u]).spawn();
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &validated])
+            .spawn()
+            .map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg(u).spawn();
+        std::process::Command::new("open")
+            .arg(&validated)
+            .spawn()
+            .map_err(|e| e.to_string())?;
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
-        let _ = std::process::Command::new("xdg-open").arg(u).spawn();
+        std::process::Command::new("xdg-open")
+            .arg(&validated)
+            .spawn()
+            .map_err(|e| e.to_string())?;
     }
+    Ok(())
 }
 
 /// Tek sonuç kartı: başlıklı üst çizgi + başlık + url/kaynak + 3 satıra kadar özet.
@@ -271,8 +282,10 @@ fn open_prompt(results: &[research::Ranked]) {
         }
         match t.parse::<usize>() {
             Ok(n) if n >= 1 && n <= results.len() => {
-                open_url(&results[n - 1].url);
-                println!("{gn}✓ açıldı:{rst} {}", results[n - 1].url, gn = p.gn, rst = p.rst);
+                match open_url(&results[n - 1].url) {
+                    Ok(()) => println!("{gn}✓ açıldı:{rst} {}", results[n - 1].url, gn = p.gn, rst = p.rst),
+                    Err(e) => println!("{rd}✗ açılamadı:{rst} {} ({})", results[n - 1].url, e, rd = p.rd, rst = p.rst),
+                }
             }
             _ => println!("{rd}1-{len} arası bir numara yaz{rst}", rd = p.rd, len = results.len(), rst = p.rst),
         }
@@ -623,4 +636,132 @@ fn main() {
         .clamp(1, 50);
     let json = args.iter().any(|a| a == "--json");
     arastir(&query, deep, apx, limit, json);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_url_rejects_non_http_and_control_chars() {
+        for bad in [
+            "file:///etc/hosts",
+            "custom-scheme://marker",
+            "javascript:alert(1)",
+            "https://example.com/\r\nfoo",
+            "https://example.com/\n",
+            "https://example.com/\0",
+            "http://",
+            "https:///no-host",
+            "",
+        ] {
+            assert!(open_url(bad).is_err(), "expected rejection for {:?}", bad);
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn open_url_and_pipeline_mock_xdg_open() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = std::env::temp_dir().join(format!("noral_cli_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let log_path = tmp.join("xdg_open.log");
+        let mock_bin = tmp.join("xdg-open");
+        let script = format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"{}\"\n", log_path.display());
+        std::fs::write(&mock_bin, script).unwrap();
+        let mut perms = std::fs::metadata(&mock_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&mock_bin, perms).unwrap();
+
+        let old_path = std::env::var_os("PATH");
+        let new_path = match &old_path {
+            Some(p) => format!("{}:{}", tmp.display(), p.to_string_lossy()),
+            None => tmp.display().to_string(),
+        };
+        std::env::set_var("PATH", &new_path);
+
+        // 1) Direct rejection must never invoke xdg-open.
+        assert!(open_url("file:///etc/hosts").is_err());
+        assert!(open_url("custom-scheme://marker").is_err());
+        assert!(open_url("javascript:alert(1)").is_err());
+        assert!(open_url("https://example.com/?a=1\r\n&b=2").is_err());
+
+        // 2) End-to-end offline pipeline: candidates -> filter_and_dedup -> rank -> open_url.
+        let mut cands = vec![
+            research::Candidate {
+                title: "File".into(),
+                url: "file:///etc/hosts".into(),
+                snippet: "c".into(),
+                source: "searxng".into(),
+                depth: 0,
+                page: String::new(),
+            },
+            research::Candidate {
+                title: "Custom".into(),
+                url: "custom-scheme://marker".into(),
+                snippet: "c".into(),
+                source: "searxng".into(),
+                depth: 0,
+                page: String::new(),
+            },
+            research::Candidate {
+                title: "Safe Query".into(),
+                url: "https://example.com/?a=1&echo+NORAL_CANARY".into(),
+                snippet: "safe query example".into(),
+                source: "searxng".into(),
+                depth: 0,
+                page: String::new(),
+            },
+            research::Candidate {
+                title: "Uppercase Scheme".into(),
+                url: "HTTPS://EXAMPLE.COM/?a=1&b=2&c=%20".into(),
+                snippet: "uppercase scheme example".into(),
+                source: "wiby".into(),
+                depth: 0,
+                page: String::new(),
+            },
+        ];
+        fetch::filter_and_dedup_candidates(&mut cands);
+        assert_eq!(cands.len(), 2);
+
+        let net = neural::net();
+        let ranked = research::rank(&research::NeuralRank, &net, "example", cands);
+        assert_eq!(ranked.len(), 2);
+        for r in &ranked {
+            assert!(open_url(&r.url).is_ok(), "expected ok for {}", r.url);
+        }
+
+        // Wait briefly for the spawned mock xdg-open processes to flush logs.
+        let mut log_content = String::new();
+        for _ in 0..50 {
+            log_content = std::fs::read_to_string(&log_path).unwrap_or_default();
+            if log_content.lines().count() >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        if let Some(p) = old_path {
+            std::env::set_var("PATH", p);
+        } else {
+            std::env::remove_var("PATH");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert!(!log_content.contains("file:///etc/hosts"));
+        assert!(!log_content.contains("custom-scheme://marker"));
+        assert!(!log_content.contains("javascript:alert(1)"));
+        assert!(
+            log_content.lines().any(|l| l == "https://example.com/?a=1&echo+NORAL_CANARY"),
+            "missing canary query URL in log: {:?}",
+            log_content
+        );
+        assert!(
+            log_content.lines().any(|l| l == "https://example.com/?a=1&b=2&c=%20"),
+            "missing normalized uppercase URL in log: {:?}",
+            log_content
+        );
+    }
 }
