@@ -9,6 +9,7 @@ use std::time::Duration;
 
 pub const NIM_BASE: &str = "https://integrate.api.nvidia.com/v1";
 pub const DEFAULT_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b";
+#[allow(dead_code)] // Desktop (src/main.rs) tarafından kullanılır.
 pub const MAX_STEPS: usize = 8;
 
 /// Platform veri dizini: Windows'ta %APPDATA%/NoralWeb, Linux'ta $HOME/.config/NoralWeb.

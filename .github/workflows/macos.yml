@@ -8,10 +8,13 @@ permissions:
 jobs:
   build:
     runs-on: macos-14
-    env:
-      TAG: v0.37.0
     steps:
       - uses: actions/checkout@v4
+      - name: Surumu Cargo.toml'dan oku
+        run: |
+          VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=v$VERSION" >> "$GITHUB_ENV"
       - name: Rust hedefleri
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: CLI (arm64 + x64)
@@ -27,8 +30,8 @@ jobs:
           chmod +x pack-macos.sh
           cargo build --release
           cargo build --release --target x86_64-apple-darwin
-          ./pack-macos.sh arm64 target/release/noral-web
-          ./pack-macos.sh x64 target/x86_64-apple-darwin/release/noral-web
+          ./pack-macos.sh arm64 target/release/noral-web "$VERSION"
+          ./pack-macos.sh x64 target/x86_64-apple-darwin/release/noral-web "$VERSION"
       - name: Release'e yukle
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

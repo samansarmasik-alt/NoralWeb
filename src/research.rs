@@ -4,6 +4,7 @@
 //! 1) BM25-lite (terim frekansı, başlık 2x)
 //! 2) Kosinüs benzerliği (TF vektörleri — anlamsal yakınlık sinyali)
 //! 3) Kaynak otoritesi + MMR çeşitlilik cezası
+//!
 //! Dışarıdan gelecek büyük araştırma projesi `RankEngine` trait'ine takılır.
 
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,7 @@ pub struct Ranked {
 }
 
 /// Çalışma raporu — UI'daki "motor" panelini besler.
+#[allow(dead_code)] // Desktop (src/main.rs) tarafından kullanılır.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
     pub query: String,
@@ -113,11 +115,11 @@ pub fn lev(a: &str, b: &str) -> usize {
     }
     let (n, m) = (a.len(), b.len());
     let mut d = vec![vec![0usize; m + 1]; n + 1];
-    for i in 0..=n {
-        d[i][0] = i;
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
     }
-    for j in 0..=m {
-        d[0][j] = j;
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
     }
     for i in 1..=n {
         for j in 1..=m {
@@ -133,6 +135,7 @@ pub fn lev(a: &str, b: &str) -> usize {
 }
 
 /// Katlanmış benzerlik 0..1 (1 = aynı).
+#[allow(dead_code)] // Test ve masaüstü arayüzleri tarafından kullanılır.
 pub fn sim(a: &str, b: &str) -> f64 {
     let (fa, fb) = (fold_tr(a), fold_tr(b));
     let m = fa.chars().count().max(fb.chars().count());
@@ -460,6 +463,7 @@ fn host_of(url: &str) -> &str {
 }
 
 /// M0 demosu (offline yedek): canlı fetch boş dönerse kullanılır.
+#[allow(dead_code)] // Desktop (src/main.rs) tarafından kullanılır.
 pub fn mock_candidates(query: &str) -> Vec<Candidate> {
     vec![Candidate {
         title: format!("{} — çevrimdışı önizleme", query),

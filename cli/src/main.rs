@@ -10,7 +10,7 @@
 //!   noral-cli --testmode
 //!   noral-cli --help
 
-#[path = "../../src/fetch.rs"]
+#[path = "../../src/fetch/mod.rs"]
 mod fetch;
 #[path = "../../src/research.rs"]
 mod research;
@@ -35,7 +35,7 @@ const C_DM: &str = "\x1b[90m";
 const C_GN: &str = "\x1b[32m";
 const C_RD: &str = "\x1b[31m";
 
-const SURUM: &str = "0.37.0";
+const SURUM: &str = env!("CARGO_PKG_VERSION");
 
 /// Renk kararı (çalışma-anı): boru/NO_COLOR/dumb uçta ANSI kapat.
 fn renk_acik() -> bool {

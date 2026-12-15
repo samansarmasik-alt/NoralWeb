@@ -367,6 +367,7 @@ pub const BASE_LR: f32 = 0.05;
 
 /// Tıklamayla online öğrenme: tıklanan > üstte atlananlar.
 /// Ham veri kullanılır (eşitleme yok — gerçek kullanıcı tercihi kutsaldır).
+#[allow(dead_code)] // Desktop (src/main.rs) tarafından kullanılır.
 pub fn learn_click(net: &mut NetSpec, clicked: [f32; N_IN], skipped: &[[f32; N_IN]]) {
     let pairs: Vec<([f32; N_IN], [f32; N_IN])> =
         skipped.iter().take(3).map(|s| (clicked, *s)).collect();
@@ -375,6 +376,7 @@ pub fn learn_click(net: &mut NetSpec, clicked: [f32; N_IN], skipped: &[[f32; N_I
     }
 }
 
+#[allow(dead_code)] // Desktop (src/main.rs) tarafından kullanılır.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub version: u32,
@@ -401,7 +403,7 @@ pub fn model_path() -> std::path::PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| std::env::temp_dir())
+        .unwrap_or_else(std::env::temp_dir)
         .join("noral-model.json")
 }
 
@@ -452,7 +454,8 @@ pub struct Probe {
 
 /// Deterministik self-test.
 pub fn self_test(n: &NetSpec) -> Vec<Probe> {
-    let cases: [(&str, [f32; N_IN], &str, Box<dyn Fn(f32) -> bool>); 7] = [
+    type ProbeCase<'a> = (&'a str, [f32; N_IN], &'a str, Box<dyn Fn(f32) -> bool>);
+    let cases: [ProbeCase<'_>; 7] = [
         (
             "tam eşleşme + otoriter",
             [0.95, 0.90, 1.00, 1.00, 0.80, 0.90, 0.85, 1.00, 1.00, 1.00, 1.00, 0.80],
