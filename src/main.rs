@@ -325,6 +325,7 @@ fn harvest_google_blocking(proxy: &EventLoopProxy<UserEvent>, query: &str) -> (V
 
 fn run_agent(
     proxy: EventLoopProxy<UserEvent>,
+    state: Arc<Mutex<neural::TrainState>>,
     key: String,
     mode: String,
     message: String,
@@ -378,8 +379,11 @@ fn run_agent(
     let mut evidence: Vec<String> = Vec::new();
     let mut searches = 0u32;
     let mut fetched = false;
-    // Ajan aramaları nöral ağla sıralanır (eğitimli ağırlık dosyadan okunur).
-    let snap_net = neural::load_or_train().net;
+    // Ajan aramaları nöral ağla sıralanır (paylaşılan bellek durumundan anlık kopya alınır).
+    let snap_net = match state.lock() {
+        Ok(s) => s.net.clone(),
+        Err(poisoned) => poisoned.into_inner().net.clone(),
+    };
     // Tekrar-sorgu freni: aynı sorgu bir kez aranır.
     let mut seen_q: std::collections::HashSet<String> = std::collections::HashSet::new();
     let answer = loop {
@@ -751,12 +755,13 @@ fn main() {
             }
             if r.cmd == "agent" && !r.message.trim().is_empty() {
                 // Agentic sohbet: NIM anahtarı dış depodan okunur.
+                let st = state.clone();
                 let proxy = proxy.clone();
                 let (mode, message, history) = (r.mode.clone(), r.message.clone(), r.history.clone());
                 let apx = r.apx.unwrap_or(1).min(2);
                 let harvest_on = r.harvest;
                 std::thread::spawn(move || match nim::nim_key() {
-                    Some(key) => run_agent(proxy, key, mode, message, history, apx, harvest_on),
+                    Some(key) => run_agent(proxy, st, key, mode, message, history, apx, harvest_on),
                     None => {
                         let payload = serde_json::json!({
                             "mode": if mode == "osint" { "osint" } else { "arastirma" },

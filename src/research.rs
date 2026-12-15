@@ -596,16 +596,10 @@ mod tests {
     fn berkcan_ayrimi() {
         // "Berkcan Özbalci" sorgusunda tam isim, benzer ismi (Berkcan Ozan) yenmeli —
         // hem nöral hem klasik modda. Eğitilmiş ağla uçtan uca.
-        let mut n = crate::neural::net();
-        crate::neural::train_pairwise(
-            &mut n,
-            &crate::neural::BASE_PAIRS,
-            crate::neural::BASE_EPOCHS,
-            crate::neural::BASE_LR,
-        );
+        let n = crate::neural::trained_test_net();
         let r = rank(
             &NeuralRank,
-            &n,
+            n,
             "Berkcan Özbalci",
             vec![
                 cand(
