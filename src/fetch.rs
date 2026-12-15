@@ -267,75 +267,187 @@ fn tag_at(bytes: &[u8], pos: usize, tag: &str) -> bool {
     pos + t.len() <= bytes.len() && bytes[pos..pos + t.len()].eq_ignore_ascii_case(t)
 }
 
-fn cut_blocks(html: &str, tag: &str) -> String {
+const SKIP_BLOCKS: [&str; 5] = ["script", "style", "nav", "footer", "header"];
+
+/// 7 temel HTML entity'sini tek geçişte bayt düzeyinde çöz (tahsisatsız).
+fn decode_entity(b: &[u8]) -> Option<(char, usize)> {
+    if b.starts_with(b"&amp;") {
+        Some(('&', 5))
+    } else if b.starts_with(b"&quot;") {
+        Some(('"', 6))
+    } else if b.starts_with(b"&#x27;") {
+        Some(('\'', 6))
+    } else if b.starts_with(b"&#39;") {
+        Some(('\'', 5))
+    } else if b.starts_with(b"&lt;") {
+        Some(('<', 4))
+    } else if b.starts_with(b"&gt;") {
+        Some(('>', 4))
+    } else if b.starts_with(b"&nbsp;") {
+        Some((' ', 6))
+    } else {
+        None
+    }
+}
+
+/// Tek geçişli akış HTML temizleyici: isteğe bağlı blok atlama (`script`/`style`/`nav`/`footer`/`header`),
+/// etiket soyma, boşluk daraltma, entity çözme ve karakter sınırı (`max_chars`).
+fn clean_html_stream(html: &str, skip_blocks: bool, max_chars: usize) -> String {
+    if max_chars == 0 || html.is_empty() {
+        return String::new();
+    }
     let bytes = html.as_bytes();
     let n = bytes.len();
-    let tl = tag.len();
-    let mut out = String::with_capacity(html.len());
+    let cap = if max_chars == usize::MAX {
+        n.min(4096)
+    } else {
+        max_chars.min(n).saturating_mul(2).min(4096)
+    };
+    let mut out = String::with_capacity(cap);
+    let mut char_count: usize = 0;
+    let mut pending_space = false;
     let mut i = 0;
-    while i < n {
-        let is_open = i + 1 + tl <= n
-            && bytes[i] == b'<'
-            && bytes[i + 1] != b'/'
-            && tag_at(bytes, i + 1, tag)
-            && (i + 1 + tl >= n || !bytes[i + 1 + tl].is_ascii_alphanumeric());
-        if is_open {
-            // kapanışı ara
-            let mut j = i + 1 + tl;
-            let mut end = n;
-            while j + 3 + tl <= n {
-                if bytes[j] == b'<'
-                    && bytes[j + 1] == b'/'
-                    && tag_at(bytes, j + 2, tag)
-                    && (j + 2 + tl >= n || !bytes[j + 2 + tl].is_ascii_alphanumeric())
-                {
-                    let mut k = j + 2 + tl;
-                    while k < n && bytes[k] != b'>' {
-                        k += 1;
+
+    while i < n && char_count < max_chars {
+        let b = bytes[i];
+        if b == b'<' {
+            let mut skipped = false;
+            if skip_blocks && i + 1 < n && bytes[i + 1] != b'/' {
+                for tag in SKIP_BLOCKS {
+                    let tl = tag.len();
+                    if i + 1 + tl <= n
+                        && tag_at(bytes, i + 1, tag)
+                        && (i + 1 + tl >= n || !bytes[i + 1 + tl].is_ascii_alphanumeric())
+                    {
+                        // kapanışı ara; kapanmamışsa EOF'a güvenle atla
+                        let mut j = i + 1 + tl;
+                        let mut end = n;
+                        while j + 3 + tl <= n {
+                            if bytes[j] == b'<'
+                                && bytes[j + 1] == b'/'
+                                && tag_at(bytes, j + 2, tag)
+                                && (j + 2 + tl >= n || !bytes[j + 2 + tl].is_ascii_alphanumeric())
+                            {
+                                let mut k = j + 2 + tl;
+                                while k < n && bytes[k] != b'>' {
+                                    k += 1;
+                                }
+                                end = (k + 1).min(n);
+                                break;
+                            }
+                            j += 1;
+                        }
+                        i = end;
+                        pending_space = true;
+                        skipped = true;
+                        break;
                     }
-                    end = (k + 1).min(n);
-                    break;
                 }
-                j += 1;
             }
-            i = end;
-            out.push(' ');
+            if !skipped {
+                i += 1;
+                while i < n && bytes[i] != b'>' {
+                    i += 1;
+                }
+                if i < n {
+                    i += 1;
+                }
+                pending_space = true;
+            }
+            continue;
+        }
+
+        if b == b'&' {
+            if let Some((decoded, len)) = decode_entity(&bytes[i..]) {
+                i += len;
+                if decoded == ' ' {
+                    pending_space = true;
+                    continue;
+                }
+                if pending_space {
+                    pending_space = false;
+                    if !out.is_empty() {
+                        out.push(' ');
+                        char_count += 1;
+                        if char_count >= max_chars {
+                            break;
+                        }
+                    }
+                }
+                out.push(decoded);
+                char_count += 1;
+                continue;
+            }
+            if pending_space {
+                pending_space = false;
+                if !out.is_empty() {
+                    out.push(' ');
+                    char_count += 1;
+                    if char_count >= max_chars {
+                        break;
+                    }
+                }
+            }
+            out.push('&');
+            char_count += 1;
+            i += 1;
+            continue;
+        }
+
+        if b < 0x80 {
+            i += 1;
+            if b.is_ascii_whitespace() {
+                pending_space = true;
+            } else {
+                if pending_space {
+                    pending_space = false;
+                    if !out.is_empty() {
+                        out.push(' ');
+                        char_count += 1;
+                        if char_count >= max_chars {
+                            break;
+                        }
+                    }
+                }
+                out.push(b as char);
+                char_count += 1;
+            }
         } else {
             let ch = html[i..].chars().next().unwrap_or(' ');
-            out.push(ch);
             i += ch.len_utf8().max(1);
+            if ch.is_whitespace() {
+                pending_space = true;
+            } else {
+                if pending_space {
+                    pending_space = false;
+                    if !out.is_empty() {
+                        out.push(' ');
+                        char_count += 1;
+                        if char_count >= max_chars {
+                            break;
+                        }
+                    }
+                }
+                out.push(ch);
+                char_count += 1;
+            }
         }
     }
     out
 }
 
 fn strip_tags(s: &str) -> String {
-    let mut o = String::with_capacity(s.len());
-    let mut in_tag = false;
-    for ch in s.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                o.push(' ');
-            }
-            _ if !in_tag => o.push(ch),
-            _ => {}
-        }
+    clean_html_stream(s, false, usize::MAX)
+}
+
+/// Sayfa gövdesinden en fazla 1500 karakterlik temiz metin çıkar (50 karakter altında `meta_desc` yedeği).
+fn extract_page_text(body: &str, meta_desc: &str) -> String {
+    let text = clean_html_stream(body, true, 1500);
+    if text.chars().count() < 50 && !meta_desc.is_empty() {
+        meta_desc.chars().take(1500).collect()
+    } else {
+        text
     }
-    let mut o: String = o.split_whitespace().collect::<Vec<_>>().join(" ");
-    for (a, b) in [
-        ("&amp;", "&"),
-        ("&quot;", "\""),
-        ("&#x27;", "'"),
-        ("&#39;", "'"),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&nbsp;", " "),
-    ] {
-        o = o.replace(a, b);
-    }
-    o.trim().to_string()
 }
 
 fn host_of(url: &str) -> String {
@@ -6798,44 +6910,186 @@ fn decode_body(raw: Vec<u8>) -> String {
 }
 
 fn html_unescape(s: &str) -> String {
-    let mut o = s.to_string();
-    for (a, b) in [
-        ("&amp;", "&"),
-        ("&quot;", "\""),
-        ("&#x27;", "'"),
-        ("&#39;", "'"),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&nbsp;", " "),
-    ] {
-        o = o.replace(a, b);
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut o = String::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        if bytes[i] == b'&' {
+            if let Some((ch, len)) = decode_entity(&bytes[i..]) {
+                o.push(ch);
+                i += len;
+                continue;
+            }
+        }
+        if bytes[i] < 0x80 {
+            o.push(bytes[i] as char);
+            i += 1;
+        } else {
+            let ch = s[i..].chars().next().unwrap_or(' ');
+            o.push(ch);
+            i += ch.len_utf8().max(1);
+        }
     }
     o
 }
 
-/// <meta attr="val" content="..."> değerini al (sıra bağımsız, bayt-güvenli).
-fn meta_content(body: &str, attr: &str, val: &str) -> String {
+/// `</head>` kapanışına kadar olan dilimi döndür (büyük/küçük harf duyarsız); yoksa tüm gövde.
+fn head_slice(body: &str) -> &str {
+    let b = body.as_bytes();
+    if b.len() < 7 {
+        return body;
+    }
+    let mut i = 0;
+    while let Some(rel) = body[i..].find('<') {
+        let p = i + rel;
+        if p + 7 <= b.len() && b[p..p + 7].eq_ignore_ascii_case(b"</head>") {
+            return &body[..p];
+        }
+        i = p + 1;
+    }
+    body
+}
+
+/// ASCII büyük/küçük harf duyarsız alt dizi arama (tahsisatsız).
+fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if needle.len() > haystack.len() {
+        return None;
+    }
+    let first_lo = needle[0].to_ascii_lowercase();
+    let first_hi = needle[0].to_ascii_uppercase();
+    let limit = haystack.len() - needle.len();
+    let mut i = 0;
+    while i <= limit {
+        let b = haystack[i];
+        if (b == first_lo || b == first_hi)
+            && haystack[i..i + needle.len()].eq_ignore_ascii_case(needle)
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    find_ascii_ci(haystack, needle).is_some()
+}
+
+fn extract_meta_tag_content(tag: &str) -> Option<String> {
+    let tb = tag.as_bytes();
+    for (q, qc) in [(b"content=\"" as &[u8], '"'), (b"content='", '\'')] {
+        if let Some(c) = find_ascii_ci(tb, q) {
+            let a = c + q.len();
+            if let Some(z) = tag[a..].find(qc) {
+                return Some(html_unescape(tag[a..a + z].trim()));
+            }
+        }
+    }
+    None
+}
+
+#[derive(Default)]
+struct HeadMeta {
+    desc: String,
+    og_desc: String,
+    og_title: String,
+    og_image: String,
+}
+
+/// `<head>` içinden description, og:description, og:title ve og:image değerlerini tek geçişte oku.
+fn extract_head_meta(body: &str) -> HeadMeta {
+    let head = head_slice(body);
+    let hb = head.as_bytes();
+    let mut out = HeadMeta::default();
     let mut pos = 0;
-    while pos + 6 < body.len() {
-        let s = match body.get(pos..).and_then(|r| r.find("<meta")) {
-            Some(i) => pos + i,
-            None => break,
+    while pos + 6 < head.len() {
+        let Some(rel) = head[pos..].find('<') else {
+            break;
         };
+        let s = pos + rel;
+        if !tag_at(hb, s + 1, "meta") {
+            pos = s + 1;
+            continue;
+        }
+        let ham = head[s..].find('>').map(|k| s + k).unwrap_or((s + 600).min(head.len()));
+        let e = head.floor_char_boundary(ham);
+        let son = head.floor_char_boundary((s + 800).min(head.len()).min(e));
+        let tag = head.get(s..son).unwrap_or("");
+        let tb = tag.as_bytes();
+
+        if out.desc.is_empty()
+            && contains_ascii_ci(tb, b"name")
+            && contains_ascii_ci(tb, b"description")
+        {
+            if let Some(v) = extract_meta_tag_content(tag) {
+                out.desc = v;
+            }
+        }
+        if out.og_desc.is_empty()
+            && contains_ascii_ci(tb, b"property")
+            && contains_ascii_ci(tb, b"og:description")
+        {
+            if let Some(v) = extract_meta_tag_content(tag) {
+                out.og_desc = v;
+            }
+        }
+        if out.og_title.is_empty()
+            && contains_ascii_ci(tb, b"property")
+            && contains_ascii_ci(tb, b"og:title")
+        {
+            if let Some(v) = extract_meta_tag_content(tag) {
+                out.og_title = v;
+            }
+        }
+        if out.og_image.is_empty()
+            && contains_ascii_ci(tb, b"property")
+            && contains_ascii_ci(tb, b"og:image")
+        {
+            if let Some(v) = extract_meta_tag_content(tag) {
+                out.og_image = v;
+            }
+        }
+        if !out.desc.is_empty()
+            && !out.og_desc.is_empty()
+            && !out.og_title.is_empty()
+            && !out.og_image.is_empty()
+        {
+            break;
+        }
+        pos = s + 5;
+    }
+    out
+}
+
+/// <meta attr="val" content="..."> değerini al (sıra bağımsız, bayt-güvenli, `<head>` ile sınırlı).
+fn meta_content(body: &str, attr: &str, val: &str) -> String {
+    let head = head_slice(body);
+    let hb = head.as_bytes();
+    let attr_b = attr.as_bytes();
+    let val_b = val.as_bytes();
+    let mut pos = 0;
+    while pos + 6 < head.len() {
+        let Some(rel) = head[pos..].find('<') else {
+            break;
+        };
+        let s = pos + rel;
+        if !tag_at(hb, s + 1, "meta") {
+            pos = s + 1;
+            continue;
+        }
         // Sabit bayt ofseti Türkçe sınırını kesmesin — güvenli sınıra indir.
-        let ham = body[s..].find('>').map(|k| s + k).unwrap_or((s + 600).min(body.len()));
-        let e = body.floor_char_boundary(ham);
-        let son = body.floor_char_boundary((s + 800).min(body.len()).min(e));
-        let tag = body.get(s..son).unwrap_or("");
-        let low = tag.to_lowercase();
-        if low.contains(attr) && low.contains(val) {
-            for q in ["content=\"", "content='"] {
-                if let Some(c) = tag.find(q) {
-                    let a = c + q.len();
-                    let qc = if q.ends_with('"') { '"' } else { '\'' };
-                    if let Some(z) = tag[a..].find(qc) {
-                        return html_unescape(tag[a..a + z].trim());
-                    }
-                }
+        let ham = head[s..].find('>').map(|k| s + k).unwrap_or((s + 600).min(head.len()));
+        let e = head.floor_char_boundary(ham);
+        let son = head.floor_char_boundary((s + 800).min(head.len()).min(e));
+        let tag = head.get(s..son).unwrap_or("");
+        let tb = tag.as_bytes();
+        if contains_ascii_ci(tb, attr_b) && contains_ascii_ci(tb, val_b) {
+            if let Some(v) = extract_meta_tag_content(tag) {
+                return v;
             }
         }
         pos = s + 5;
@@ -6850,19 +7104,22 @@ fn bare_urls(body: &str, base_host: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i + 8 < n && out.len() < 10 {
+        let Some(rel) = body[i..].find("http") else {
+            break;
+        };
+        i += rel;
+        if i + 8 >= n {
+            break;
+        }
         let rest = &body[i..];
         let adv = if rest.starts_with("https://") {
             8
         } else if rest.starts_with("http://") {
             7
         } else {
-            0
-        };
-        if adv == 0 {
-            let ch = rest.chars().next().unwrap_or(' ');
-            i += ch.len_utf8().max(1);
+            i += 4;
             continue;
-        }
+        };
         let mut j = i + adv;
         while j < n && !b" \t\n\r\"'<>".contains(&b[j]) {
             j += 1;
@@ -6919,34 +7176,6 @@ fn fetch_page_inner(url: &str, follow_hubs: bool) -> Option<PageData> {
     if body.len() < 200 {
         return None;
     }
-    // <title> + meta/og (ajan şikayeti #7)
-    let title = body
-        .find("<title>")
-        .and_then(|s| {
-            body[s + 7..]
-                .find("</title>")
-                .map(|e| strip_tags(&body[s + 7..s + 7 + e]))
-        })
-        .map(|t| t.chars().take(200).collect::<String>())
-        .unwrap_or_default();
-    let meta_desc = {
-        let d = meta_content(&body, "name", "description");
-        if d.is_empty() {
-            meta_content(&body, "property", "og:description")
-        } else {
-            d
-        }
-        .chars()
-        .take(400)
-        .collect::<String>()
-    };
-    let og_title = meta_content(&body, "property", "og:title");
-    let og_image = meta_content(&body, "property", "og:image");
-    let title = if title.is_empty() && !og_title.is_empty() {
-        og_title.chars().take(200).collect()
-    } else {
-        title
-    };
     // linkler
     let base_host = host_of(url);
     let base_proto = if url.starts_with("https") { "https" } else { "http" };
@@ -7015,43 +7244,67 @@ fn fetch_page_inner(url: &str, follow_hubs: bool) -> Option<PageData> {
             links.push(("(metin içi)".to_string(), u));
         }
     }
+    // Hub alt-sayfalarında yalnızca `links` kullanılır; başlık, meta ve metin temizlemeyi atla.
+    if !follow_hubs {
+        return Some(PageData {
+            title: String::new(),
+            text: String::new(),
+            links,
+            meta_desc: String::new(),
+            og_image: String::new(),
+        });
+    }
+    // <title> + meta/og (ajan şikayeti #7) — tek <head> geçişi
+    let head = head_slice(&body);
+    let title = head
+        .find("<title>")
+        .and_then(|s| {
+            head[s + 7..]
+                .find("</title>")
+                .map(|e| strip_tags(&head[s + 7..s + 7 + e]))
+        })
+        .map(|t| t.chars().take(200).collect::<String>())
+        .unwrap_or_default();
+    let hm = extract_head_meta(&body);
+    let meta_desc: String = if hm.desc.is_empty() {
+        hm.og_desc
+    } else {
+        hm.desc
+    }
+    .chars()
+    .take(400)
+    .collect();
+    let og_title = hm.og_title;
+    let og_image = hm.og_image;
+    let title = if title.is_empty() && !og_title.is_empty() {
+        og_title.chars().take(200).collect()
+    } else {
+        title
+    };
     // hub takibi: linktree/about.me vb. bir katman daha açılır
-    if follow_hubs {
-        let hubs: Vec<String> = links
-            .iter()
-            .filter(|(_, u)| HUBS.iter().any(|h| host_of(u).contains(h)))
-            .take(3)
-            .map(|(_, u)| u.clone())
-            .collect();
-        for h in hubs {
-            if let Some(sub) = fetch_page_inner(&h, false) {
-                for (a, u) in sub.links.into_iter().take(6) {
-                    if links.len() >= 22 {
-                        break;
-                    }
-                    if !links.iter().any(|(_, x)| x == &u) {
-                        links.push((format!("hub: {}", a.chars().take(100).collect::<String>()), u));
-                    }
+    let hubs: Vec<String> = links
+        .iter()
+        .filter(|(_, u)| HUBS.iter().any(|h| host_of(u).contains(h)))
+        .take(3)
+        .map(|(_, u)| u.clone())
+        .collect();
+    for h in hubs {
+        if let Some(sub) = fetch_page_inner(&h, false) {
+            for (a, u) in sub.links.into_iter().take(6) {
+                if links.len() >= 22 {
+                    break;
+                }
+                if !links.iter().any(|(_, x)| x == &u) {
+                    links.push((format!("hub: {}", a.chars().take(100).collect::<String>()), u));
                 }
             }
-            if links.len() >= 22 {
-                break;
-            }
         }
-    }
-    // sayfa metni: script/style/nav/footer/header bloklarını bayt-güvenli at
-    let mut clean = body.clone();
-    for tag in ["script", "style", "nav", "footer", "header"] {
-        clean = cut_blocks(&clean, tag);
-        if clean.len() < 200 {
+        if links.len() >= 22 {
             break;
         }
     }
-    let mut text = strip_tags(&clean);
-    if text.chars().count() < 50 && !meta_desc.is_empty() {
-        text = meta_desc.clone(); // metinsiz sayfada meta açıklama
-    }
-    let text: String = text.chars().take(1500).collect();
+    // sayfa metni: tek geçişli akış temizleyici (1500 karakterde durur)
+    let text = extract_page_text(&body, &meta_desc);
     Some(PageData { title, text, links, meta_desc, og_image })
 }
 
@@ -8479,6 +8732,313 @@ mod tests {
         let mut s = Vec::new();
         src_mwmbl("rust", &mut o, &mut s);
         assert!(!o.is_empty(), "Mwmbl sonuç dönmedi");
+    }
+
+    #[test]
+    fn stream_clean_skips_blocks_and_unclosed() {
+        let html = concat!(
+            "<HEADER>Üst menü</HEADER>",
+            "<nav class='top'>Link1 Link2</nav>",
+            "<style>.x { color: red; }</style>",
+            "<script type=\"text/javascript\">if (a < b) { alert('x'); }</script>",
+            "<main><p>Merhaba <b>Dünya</b></p></main>",
+            "<footer>Alt bilgi</footer>",
+            "<script>kapanmamış betik ve Türkçe ğışĞİŞçöü"
+        );
+        let cleaned = clean_html_stream(html, true, 1500);
+        assert_eq!(cleaned, "Merhaba Dünya");
+        // strip_tags blok atlamadan sadece etiketleri soyar
+        let stripped = strip_tags("<nav>Menü</nav> <p>İçerik</p>");
+        assert_eq!(stripped, "Menü İçerik");
+    }
+
+    #[test]
+    fn stream_clean_inline_entities_and_turkish_utf8() {
+        let html = "<p>Çağrı &amp; Şeyma: &quot;Öğrenci&quot; &#x27;İzmir&#39; &lt;ğış&gt;&nbsp;&nbsp;ÇÖÜ &bilinmeyen;</p>";
+        assert_eq!(
+            strip_tags(html),
+            "Çağrı & Şeyma: \"Öğrenci\" 'İzmir' <ğış> ÇÖÜ &bilinmeyen;"
+        );
+        assert_eq!(
+            clean_html_stream(html, true, 1500),
+            "Çağrı & Şeyma: \"Öğrenci\" 'İzmir' <ğış> ÇÖÜ &bilinmeyen;"
+        );
+    }
+
+    #[test]
+    fn extract_page_text_meta_desc_fallback() {
+        let short_body = "<html><body><script>var a=1;</script><p>Kısa metin.</p></body></html>";
+        let desc = "Bu sayfanın meta açıklaması elli karakterden uzun bir özet içerir.";
+        assert_eq!(extract_page_text(short_body, desc), desc);
+
+        let long_body = "<p>Bu sayfa gövdesi elli karakterden kesinlikle çok daha uzun bir Türkçe içerik barındırmaktadır.</p>";
+        let res = extract_page_text(long_body, desc);
+        assert!(res.starts_with("Bu sayfa gövdesi"));
+    }
+
+    #[test]
+    fn stream_clean_early_stop_1500_chars() {
+        let mut html = String::from("<html><body>");
+        for _ in 0..400 {
+            html.push_str("<p>Türkçe içerik ğışĞİŞçöü metni burada devam ediyor.</p>");
+        }
+        html.push_str("</body></html>");
+        let res = clean_html_stream(&html, true, 1500);
+        assert_eq!(res.chars().count(), 1500);
+    }
+
+    #[test]
+    fn meta_head_bounding_and_missing_head() {
+        // </HEAD> sonrası body içindeki meta etiketleri taranmamalı
+        let html = r#"<html><HEAD>
+            <META NAME="Description" CONTENT="Baş &amp; Özet">
+            <meta property="og:title" content="OG Başlık">
+            <meta property="og:image" content="https://ornek.com/img.jpg">
+        </HEAD><body>
+            <meta property="og:description" content="Gövdedeki sahte açıklama">
+            <meta property="og:video" content="https://ornek.com/v.mp4">
+        </body></html>"#;
+        assert_eq!(meta_content(html, "name", "description"), "Baş & Özet");
+        assert_eq!(meta_content(html, "property", "og:video"), "");
+        let hm = extract_head_meta(html);
+        assert_eq!(hm.desc, "Baş & Özet");
+        assert_eq!(hm.og_desc, "");
+        assert_eq!(hm.og_title, "OG Başlık");
+        assert_eq!(hm.og_image, "https://ornek.com/img.jpg");
+
+        // </head> yoksa tüm gövdeye geri düşer
+        let no_head = r#"<html><meta property="og:description" content="Kapanışsız başlık özeti"><body>Metin</body></html>"#;
+        assert_eq!(
+            meta_content(no_head, "property", "og:description"),
+            "Kapanışsız başlık özeti"
+        );
+        let hm2 = extract_head_meta(no_head);
+        assert_eq!(hm2.og_desc, "Kapanışsız başlık özeti");
+    }
+
+    #[test]
+    fn bare_urls_jumps_and_caps() {
+        let mut body = String::from("Türkçe metin httpfoo httpbar ");
+        for k in 0..15 {
+            body.push_str(&format!("şuraya https://site{}.example.org/sayfa/{} bak ", k, k));
+        }
+        body.push_str("ve httphttp://gecerli.example.net/yol/123 ");
+        body.push_str("ve https://kendi.com/atla ");
+        let urls = bare_urls(&body, "kendi.com");
+        assert_eq!(urls.len(), 10);
+        assert_eq!(urls[0], "https://site0.example.org/sayfa/0");
+        assert_eq!(urls[9], "https://site9.example.org/sayfa/9");
+
+        let edge = "önce httphttp://gecerli.example.net/yol/123 sonra";
+        let u2 = bare_urls(edge, "kendi.com");
+        assert_eq!(u2, vec!["http://gecerli.example.net/yol/123".to_string()]);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_html_cleaning_800kb() {
+        use std::time::Instant;
+
+        // Legacy multi-pass implementations for before/after comparison
+        fn legacy_cut_blocks(html: &str, tag: &str) -> String {
+            let bytes = html.as_bytes();
+            let n = bytes.len();
+            let tl = tag.len();
+            let mut out = String::with_capacity(html.len());
+            let mut i = 0;
+            while i < n {
+                let is_open = i + 1 + tl <= n
+                    && bytes[i] == b'<'
+                    && bytes[i + 1] != b'/'
+                    && tag_at(bytes, i + 1, tag)
+                    && (i + 1 + tl >= n || !bytes[i + 1 + tl].is_ascii_alphanumeric());
+                if is_open {
+                    let mut j = i + 1 + tl;
+                    let mut end = n;
+                    while j + 3 + tl <= n {
+                        if bytes[j] == b'<'
+                            && bytes[j + 1] == b'/'
+                            && tag_at(bytes, j + 2, tag)
+                            && (j + 2 + tl >= n || !bytes[j + 2 + tl].is_ascii_alphanumeric())
+                        {
+                            let mut k = j + 2 + tl;
+                            while k < n && bytes[k] != b'>' {
+                                k += 1;
+                            }
+                            end = (k + 1).min(n);
+                            break;
+                        }
+                        j += 1;
+                    }
+                    i = end;
+                    out.push(' ');
+                } else {
+                    let ch = html[i..].chars().next().unwrap_or(' ');
+                    out.push(ch);
+                    i += ch.len_utf8().max(1);
+                }
+            }
+            out
+        }
+
+        fn legacy_strip_tags(s: &str) -> String {
+            let mut o = String::with_capacity(s.len());
+            let mut in_tag = false;
+            for ch in s.chars() {
+                match ch {
+                    '<' => in_tag = true,
+                    '>' => {
+                        in_tag = false;
+                        o.push(' ');
+                    }
+                    _ if !in_tag => o.push(ch),
+                    _ => {}
+                }
+            }
+            let mut o: String = o.split_whitespace().collect::<Vec<_>>().join(" ");
+            for (a, b) in [
+                ("&amp;", "&"),
+                ("&quot;", "\""),
+                ("&#x27;", "'"),
+                ("&#39;", "'"),
+                ("&lt;", "<"),
+                ("&gt;", ">"),
+                ("&nbsp;", " "),
+            ] {
+                o = o.replace(a, b);
+            }
+            o.trim().to_string()
+        }
+
+        fn legacy_meta_content(body: &str, attr: &str, val: &str) -> String {
+            let mut pos = 0;
+            while pos + 6 < body.len() {
+                let s = match body.get(pos..).and_then(|r| r.find("<meta")) {
+                    Some(i) => pos + i,
+                    None => break,
+                };
+                let ham = body[s..].find('>').map(|k| s + k).unwrap_or((s + 600).min(body.len()));
+                let e = body.floor_char_boundary(ham);
+                let son = body.floor_char_boundary((s + 800).min(body.len()).min(e));
+                let tag = body.get(s..son).unwrap_or("");
+                let low = tag.to_lowercase();
+                if low.contains(attr) && low.contains(val) {
+                    for q in ["content=\"", "content='"] {
+                        if let Some(c) = tag.find(q) {
+                            let a = c + q.len();
+                            let qc = if q.ends_with('"') { '"' } else { '\'' };
+                            if let Some(z) = tag[a..].find(qc) {
+                                return html_unescape(tag[a..a + z].trim());
+                            }
+                        }
+                    }
+                }
+                pos = s + 5;
+            }
+            String::new()
+        }
+
+        fn legacy_bare_urls(body: &str, base_host: &str) -> Vec<String> {
+            let b = body.as_bytes();
+            let n = b.len();
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i + 8 < n && out.len() < 10 {
+                let rest = &body[i..];
+                let adv = if rest.starts_with("https://") {
+                    8
+                } else if rest.starts_with("http://") {
+                    7
+                } else {
+                    0
+                };
+                if adv == 0 {
+                    let ch = rest.chars().next().unwrap_or(' ');
+                    i += ch.len_utf8().max(1);
+                    continue;
+                }
+                let mut j = i + adv;
+                while j < n && !b" \t\n\r\"'<>".contains(&b[j]) {
+                    j += 1;
+                }
+                let url = body[i..j].to_string();
+                i = j;
+                if url.len() > 14 && url.contains('.') && host_of(&url) != base_host {
+                    let low = url.to_lowercase();
+                    if !BAD_EXT.iter().any(|e| low.contains(e)) && !out.contains(&url) {
+                        out.push(url);
+                    }
+                }
+            }
+            out
+        }
+
+        // Build ~800 KB realistic HTML fixture
+        let mut fixture = String::with_capacity(820_000);
+        fixture.push_str(
+            r#"<!doctype html><html><head>
+            <title>NoralWeb Performans Test Sayfası &amp; Ölçüm</title>
+            <meta name="description" content="Bu bir 800 KB Türkçe HTML performans test sayfasıdır.">
+            <meta property="og:title" content="OG Performans Başlığı">
+            <meta property="og:image" content="https://cdn.ornek.com/kapak.jpg">
+            <style>body { font-family: sans-serif; color: #222; }</style>
+            </head><body>
+            <header><nav><a href="/ana">Ana Sayfa</a> <a href="/hakkinda">Hakkında</a></nav></header>
+            <script>window.__DATA__ = {"items": [1,2,3,4,5]};</script>"#,
+        );
+        let chunk = "<article><h2>Bölüm Başlığı &amp; Özet</h2><p>Türkçe karakterler ğışĞİŞçöü ile dolu uzun paragraf metni &quot;örnek&quot;&nbsp;içerik.</p><script>var x = 1 + 2;</script></article>";
+        while fixture.len() < 795_000 {
+            fixture.push_str(chunk);
+        }
+        fixture.push_str(
+            "<footer>Telif 2026 https://dis-site.example.org/kaynak-1 https://dis-site.example.org/kaynak-2 </footer></body></html>",
+        );
+
+        let iters = 20;
+
+        let t0 = Instant::now();
+        let mut legacy_len = 0usize;
+        for _ in 0..iters {
+            let d = legacy_meta_content(&fixture, "name", "description");
+            let ot = legacy_meta_content(&fixture, "property", "og:title");
+            let oi = legacy_meta_content(&fixture, "property", "og:image");
+            let u = legacy_bare_urls(&fixture, "ornek.com");
+            let mut clean = fixture.clone();
+            for tag in ["script", "style", "nav", "footer", "header"] {
+                clean = legacy_cut_blocks(&clean, tag);
+                if clean.len() < 200 {
+                    break;
+                }
+            }
+            let text: String = legacy_strip_tags(&clean).chars().take(1500).collect();
+            legacy_len += d.len() + ot.len() + oi.len() + u.len() + text.len();
+        }
+        let legacy_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = Instant::now();
+        let mut new_len = 0usize;
+        for _ in 0..iters {
+            let hm = extract_head_meta(&fixture);
+            let u = bare_urls(&fixture, "ornek.com");
+            let text = extract_page_text(&fixture, &hm.desc);
+            new_len += hm.desc.len() + hm.og_title.len() + hm.og_image.len() + u.len() + text.len();
+        }
+        let new_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        let speedup = legacy_ms / new_ms.max(0.0001);
+        println!(
+            "800KB HTML benchmark ({} iters, {} bytes): legacy={:.2} ms ({:.2} ms/page), new={:.2} ms ({:.2} ms/page), speedup={:.1}x (checksums: {} vs {})",
+            iters,
+            fixture.len(),
+            legacy_ms,
+            legacy_ms / iters as f64,
+            new_ms,
+            new_ms / iters as f64,
+            speedup,
+            legacy_len,
+            new_len
+        );
+        assert!(new_ms < legacy_ms, "new implementation should be faster than legacy");
     }
 }
 
