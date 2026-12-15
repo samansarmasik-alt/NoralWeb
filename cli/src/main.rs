@@ -615,34 +615,137 @@ fn testmodu() {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum CliError {
-    Usage(String),
-    MissingKey(String),
-    #[allow(dead_code)]
-    ModelError(String),
+const MAX_TOOL_WORKERS: usize = 3;
+
+#[derive(Debug, Default)]
+struct ToolOutcome {
+    out: String,
+    evidence: Vec<String>,
 }
 
-impl CliError {
-    fn exit_code(&self) -> i32 {
-        match self {
-            CliError::Usage(_) | CliError::MissingKey(_) => 2,
-            CliError::ModelError(_) => 1,
-        }
+enum CliNetJob {
+    WebSearch { query: String },
+    FetchPage { url: String },
+}
+
+/// Bağımsız ağ işlerini en fazla `max_workers` scoped thread ile paralel yürütür.
+/// Tek iş varsa thread açmadan doğrudan çağıran thread üzerinde çalıştırır.
+fn run_jobs_bounded<J, R, F>(jobs: Vec<J>, max_workers: usize, exec: F) -> Vec<R>
+where
+    J: Send,
+    R: Send,
+    F: Fn(J) -> R + Sync,
+{
+    let total = jobs.len();
+    if total == 0 {
+        return Vec::new();
     }
+    let cap = max_workers.max(1).min(total);
+    if cap == 1 {
+        return jobs.into_iter().map(exec).collect();
+    }
+    let queue = std::sync::Mutex::new(jobs.into_iter().enumerate());
+    let results: std::sync::Mutex<Vec<Option<R>>> =
+        std::sync::Mutex::new((0..total).map(|_| None).collect());
+
+    std::thread::scope(|s| {
+        for _ in 0..cap {
+            let queue = &queue;
+            let results = &results;
+            let exec = &exec;
+            s.spawn(move || loop {
+                let item = {
+                    let mut guard = queue.lock().unwrap();
+                    guard.next()
+                };
+                let Some((pos, job)) = item else {
+                    break;
+                };
+                let res = exec(job);
+                let mut out_guard = results.lock().unwrap();
+                out_guard[pos] = Some(res);
+            });
+        }
+    });
+
+    results
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.expect("her iş sonuç üretmeli"))
+        .collect()
 }
 
-impl std::fmt::Display for CliError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            CliError::Usage(msg) | CliError::MissingKey(msg) | CliError::ModelError(msg) => {
-                write!(f, "{}", msg)
+/// Bir CLI ajan turunun araç çağrılarını üç aşamada yürütür:
+/// 1) Plan (sıralı): seen_q güncellenir, tekrar sorgular ve desteklenmeyen yerel araçlar çözülür.
+/// 2) Paralel yürütme (en fazla 3 işçi): web_search ve fetch_page paralel koşar.
+/// 3) Sıralı işleme: evidence (<10) ve tool mesajları özgün sırada yazılır.
+fn execute_cli_turn<ExecNet>(
+    tool_calls: &[nim::ToolCall],
+    seen_q: &mut std::collections::HashSet<String>,
+    evidence: &mut Vec<String>,
+    messages: &mut Vec<nim::Msg>,
+    exec_net: ExecNet,
+) where
+    ExecNet: Fn(CliNetJob) -> ToolOutcome + Sync,
+{
+    let mut slots: Vec<Option<ToolOutcome>> = (0..tool_calls.len()).map(|_| None).collect();
+    let mut net_jobs: Vec<(usize, CliNetJob)> = Vec::new();
+
+    // 1) Plan aşaması.
+    for (idx, tc) in tool_calls.iter().enumerate() {
+        match tc.name.as_str() {
+            "web_search" => {
+                let q = tc.args.get("query").and_then(|x| x.as_str()).unwrap_or("");
+                let qn = q.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+                if !seen_q.insert(qn) {
+                    slots[idx] = Some(ToolOutcome {
+                        out: serde_json::json!({"error": "bu sorguyu zaten aradın."}).to_string(),
+                        evidence: Vec::new(),
+                    });
+                } else {
+                    net_jobs.push((idx, CliNetJob::WebSearch { query: q.to_string() }));
+                }
+            }
+            "fetch_page" => {
+                let u = tc.args.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                net_jobs.push((idx, CliNetJob::FetchPage { url: u.to_string() }));
+            }
+            _ => {
+                slots[idx] = Some(ToolOutcome {
+                    out: serde_json::json!({"note": "CLI'de sekme/harvest yok; URL'leri yanıtta listele."}).to_string(),
+                    evidence: Vec::new(),
+                });
             }
         }
     }
+
+    // 2) Sınırlı paralel yürütme aşaması (en fazla MAX_TOOL_WORKERS = 3 işçi).
+    let net_outcomes = run_jobs_bounded(net_jobs, MAX_TOOL_WORKERS, |(idx, job)| {
+        (idx, exec_net(job))
+    });
+    for (idx, outcome) in net_outcomes {
+        slots[idx] = Some(outcome);
+    }
+
+    // 3) Sıralı işleme aşaması.
+    for (tc, slot) in tool_calls.iter().zip(slots.into_iter()) {
+        let outcome = slot.expect("her araç çağrısı sonuç üretmeli");
+        for ev in outcome.evidence {
+            if evidence.len() < 10 {
+                evidence.push(ev);
+            }
+        }
+        messages.push(nim::Msg {
+            role: "tool".into(),
+            content: outcome.out,
+            tool_calls: None,
+            tool_call_id: Some(tc.id.clone()),
+        });
+    }
 }
 
-fn ajan(message: &str, mode: &str) -> Result<(), CliError> {
+fn ajan(message: &str, mode: &str) {
     let key = match nim::nim_key() {
         Some(k) => k,
         None => {
@@ -710,72 +813,63 @@ fn ajan(message: &str, mode: &str) -> Result<(), CliError> {
             tool_calls: Some(reply.tool_calls.iter().map(|t| t.to_out()).collect()),
             tool_call_id: None,
         });
-        for tc in &reply.tool_calls {
-            let out = match tc.name.as_str() {
-                "web_search" => {
-                    let q = tc.args.get("query").and_then(|x| x.as_str()).unwrap_or("");
-                    let qn = q.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
-                    if !seen_q.insert(qn) {
-                        serde_json::json!({"error": "bu sorguyu zaten aradın."}).to_string()
-                    } else {
-                        let (cands, _, _, _) = fetch::live_search(q, false, 1);
-                        let ranked = research::rank(&research::NeuralRank, &snap.net, q, cands);
-                        for c in ranked.iter().take(5) {
-                            if evidence.len() < 10 {
-                                let title = sanitize_term(&c.title, false);
-                                let url = sanitize_term(&c.url, false);
-                                evidence.push(format!(
-                                    "- {} ({})",
-                                    title.chars().take(90).collect::<String>(),
-                                    url
-                                ));
-                            }
-                        }
-                        let top: Vec<serde_json::Value> = ranked
-                            .into_iter()
-                            .take(12)
-                            .map(|c| {
-                                serde_json::json!({
-                                    "title": c.title,
-                                    "url": c.url,
-                                    "snippet": c.snippet.chars().take(220).collect::<String>(),
-                                })
-                            })
-                            .collect();
-                        serde_json::json!({ "results": top }).to_string()
-                    }
-                }
-                "fetch_page" => {
-                    let u = tc.args.get("url").and_then(|x| x.as_str()).unwrap_or("");
-                    match fetch::fetch_page(u) {
-                        Some(p) => {
-                            if evidence.len() < 10 {
-                                let title = sanitize_term(&p.title, false);
-                                let text = sanitize_term(&p.text, false);
-                                evidence.push(format!(
-                                    "- SAYFA {}: {}",
-                                    title.chars().take(80).collect::<String>(),
-                                    text.chars().take(300).collect::<String>()
-                                ));
-                            }
+        execute_cli_turn(
+            &reply.tool_calls,
+            &mut seen_q,
+            &mut evidence,
+            &mut messages,
+            |job| match job {
+                CliNetJob::WebSearch { query } => {
+                    let (cands, _, _, _) = fetch::live_search(&query, false, 1);
+                    let ranked = research::rank(&research::NeuralRank, &snap.net, &query, cands);
+                    let ev: Vec<String> = ranked
+                        .iter()
+                        .take(5)
+                        .map(|c| {
+                            format!(
+                                "- {} ({})",
+                                c.title.chars().take(90).collect::<String>(),
+                                c.url
+                            )
+                        })
+                        .collect();
+                    let top: Vec<serde_json::Value> = ranked
+                        .into_iter()
+                        .take(12)
+                        .map(|c| {
                             serde_json::json!({
-                                "title": p.title.chars().take(200).collect::<String>(),
-                                "text": p.text.chars().take(2500).collect::<String>(),
+                                "title": c.title,
+                                "url": c.url,
+                                "snippet": c.snippet.chars().take(220).collect::<String>(),
                             })
-                            .to_string()
-                        }
-                        None => serde_json::json!({"error": "sayfa çekilemedi"}).to_string(),
+                        })
+                        .collect();
+                    ToolOutcome {
+                        out: serde_json::json!({ "results": top }).to_string(),
+                        evidence: ev,
                     }
                 }
-                _ => serde_json::json!({"note": "CLI'de sekme/harvest yok; URL'leri yanıtta listele."}).to_string(),
-            };
-            messages.push(nim::Msg {
-                role: "tool".into(),
-                content: out,
-                tool_calls: None,
-                tool_call_id: Some(tc.id.clone()),
-            });
-        }
+                CliNetJob::FetchPage { url } => match fetch::fetch_page(&url) {
+                    Some(p) => {
+                        let ev = vec![format!(
+                            "- SAYFA {}: {}",
+                            p.title.chars().take(80).collect::<String>(),
+                            p.text.chars().take(300).collect::<String>()
+                        )];
+                        let out = serde_json::json!({
+                            "title": p.title.chars().take(200).collect::<String>(),
+                            "text": p.text.chars().take(2500).collect::<String>(),
+                        })
+                        .to_string();
+                        ToolOutcome { out, evidence: ev }
+                    }
+                    None => ToolOutcome {
+                        out: serde_json::json!({"error": "sayfa çekilemedi"}).to_string(),
+                        evidence: Vec::new(),
+                    },
+                },
+            },
+        );
     }
     if !evidence.is_empty() {
         println!("{}{}── bulgular ──{}", p.b, p.cy, p.rst);
@@ -1498,5 +1592,122 @@ mod url_tests {
             "missing normalized uppercase URL in log: {:?}",
             log_content
         );
+    }
+}
+
+#[cfg(test)]
+mod cli_agent_batch_tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    fn mk_tc(id: &str, name: &str, args: serde_json::Value) -> nim::ToolCall {
+        nim::ToolCall {
+            id: id.to_string(),
+            name: name.to_string(),
+            args,
+        }
+    }
+
+    #[test]
+    fn cli_ordered_commit_duplicates_and_evidence_cap() {
+        let tool_calls = vec![
+            mk_tc("c-1", "web_search", serde_json::json!({"query": "  Noral  Web "})),
+            mk_tc("c-2", "open_tab", serde_json::json!({"url": "https://example.com"})),
+            mk_tc("c-3", "web_search", serde_json::json!({"query": "noral web"})), // intra-turn dup
+            mk_tc("c-4", "fetch_page", serde_json::json!({"url": "https://example.com/1"})),
+        ];
+
+        let mut seen_q = HashSet::new();
+        let mut evidence = Vec::new();
+        let mut messages = Vec::new();
+        let net_calls = AtomicUsize::new(0);
+
+        execute_cli_turn(&tool_calls, &mut seen_q, &mut evidence, &mut messages, |job| {
+            net_calls.fetch_add(1, Ordering::SeqCst);
+            match job {
+                CliNetJob::WebSearch { query } => {
+                    std::thread::sleep(Duration::from_millis(60));
+                    ToolOutcome {
+                        out: serde_json::json!({"q": query}).to_string(),
+                        evidence: (0..7).map(|i| format!("- WS-{i}")).collect(),
+                    }
+                }
+                CliNetJob::FetchPage { url } => ToolOutcome {
+                    out: serde_json::json!({"url": url}).to_string(),
+                    evidence: (0..6).map(|i| format!("- FP-{i}")).collect(),
+                },
+            }
+        });
+
+        assert_eq!(net_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(messages.len(), 4);
+        let ids: Vec<&str> = messages.iter().map(|m| m.tool_call_id.as_deref().unwrap()).collect();
+        assert_eq!(ids, vec!["c-1", "c-2", "c-3", "c-4"]);
+        assert!(messages[1].content.contains("CLI'de sekme/harvest yok"));
+        assert_eq!(
+            messages[2].content,
+            serde_json::json!({"error": "bu sorguyu zaten aradın."}).to_string()
+        );
+        assert_eq!(evidence.len(), 10);
+        assert_eq!(evidence[6], "- WS-6");
+        assert_eq!(evidence[7], "- FP-0");
+        assert_eq!(evidence[9], "- FP-2");
+
+        // Cross-turn duplicate must not invoke network runner.
+        let turn2 = vec![mk_tc("c-5", "web_search", serde_json::json!({"query": "NORAL web"}))];
+        execute_cli_turn(&turn2, &mut seen_q, &mut evidence, &mut messages, |_| {
+            panic!("duplicate query must not invoke network runner")
+        });
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[4].tool_call_id.as_deref(), Some("c-5"));
+        assert!(messages[4].content.contains("bu sorguyu zaten aradın."));
+    }
+
+    #[test]
+    fn cli_single_network_call_runs_on_calling_thread() {
+        let caller = std::thread::current().id();
+        let tool_calls = vec![mk_tc("c-1", "fetch_page", serde_json::json!({"url": "https://example.com"}))];
+        let mut seen_q = HashSet::new();
+        let mut evidence = Vec::new();
+        let mut messages = Vec::new();
+
+        execute_cli_turn(&tool_calls, &mut seen_q, &mut evidence, &mut messages, |_| {
+            assert_eq!(std::thread::current().id(), caller);
+            ToolOutcome { out: "{}".to_string(), evidence: Vec::new() }
+        });
+        assert_eq!(messages.len(), 1);
+    }
+
+    #[test]
+    fn cli_bounded_worker_cap_and_speedup() {
+        let tool_calls: Vec<nim::ToolCall> = (0..6)
+            .map(|i| mk_tc(&format!("c-{i}"), "web_search", serde_json::json!({"query": format!("cli q {i}")})))
+            .collect();
+        let in_flight = AtomicUsize::new(0);
+        let max_in_flight = AtomicUsize::new(0);
+        let mut seen_q = HashSet::new();
+        let mut evidence = Vec::new();
+        let mut messages = Vec::new();
+        let latency = Duration::from_millis(250);
+
+        let t0 = Instant::now();
+        execute_cli_turn(&tool_calls, &mut seen_q, &mut evidence, &mut messages, |_| {
+            let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            max_in_flight.fetch_max(cur, Ordering::SeqCst);
+            std::thread::sleep(latency);
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            ToolOutcome { out: "{}".to_string(), evidence: Vec::new() }
+        });
+        let elapsed = t0.elapsed();
+        let serial = latency * 6;
+        let speedup = serial.as_secs_f64() / elapsed.as_secs_f64();
+        let peak = max_in_flight.load(Ordering::SeqCst);
+
+        eprintln!("cli 6x250ms (cap=3): serial={:?} parallel={:?} speedup={:.2}x peak={}", serial, elapsed, speedup, peak);
+        assert!(peak >= 2 && peak <= MAX_TOOL_WORKERS, "unexpected peak workers: {peak}");
+        assert!(speedup >= 2.5, "expected >=2.5x speedup on 6-call batch, got {speedup:.2}x");
+        assert_eq!(messages.len(), 6);
     }
 }
