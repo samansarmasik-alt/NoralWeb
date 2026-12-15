@@ -78,6 +78,7 @@ body.side-collapsed #side{display:none}
 .bubble.assistant a{color:var(--acc2)}
 .bubble .steps{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
 .stepchip{font-size:10.5px;border:1px solid var(--line2);border-radius:12px;padding:2px 9px;color:var(--acc2);background:rgba(34,211,238,.05)}
+.stepchip.err{color:#ff7b7b;border-color:rgba(255,123,123,.4);background:rgba(255,123,123,.08)}
 #ainput{display:flex;gap:8px;padding-top:12px}
 #amsg{flex:1;min-width:0;background:rgba(255,255,255,.045);border:1px solid var(--line);border-radius:12px;color:var(--txt);font:inherit;font-size:14px;padding:11px 14px}
 #amsg:focus{border-color:var(--acc1)}
@@ -835,7 +836,7 @@ $("netBtn").onclick=()=>{
 };
 $("agentBtn").onclick=()=>setView("agent");
 /* ---- ajan sohbet ---- */
-let AGMODE="arastirma",AGHIST=[],AGBUSY=false,GATESKIP=false;
+let AGMODE="arastirma",AGHIST=[],AGBUSY=false,GATESKIP=false,AGPROG=null;
 document.querySelectorAll("#agmodes button").forEach(b=>b.onclick=()=>{
   AGMODE=b.getAttribute("data-m");
   document.querySelectorAll("#agmodes button").forEach(x=>x.classList.toggle("on",x===b));
@@ -850,17 +851,21 @@ function agentSend(){const v=$("amsg").value.trim();if(!v||AGBUSY)return;AGBUSY=
   addBubble("user",esc(v));$("amsg").value="";
   const hist=AGHIST.slice(-12);
   AGHIST.push({role:"user",content:v});
-  addBubble("assistant","<span class='stepchip' id='agrun'>"+T("ag_run")+"</span>");
-  try{window.ipc.postMessage(JSON.stringify({cmd:"agent",message:v,mode:AGMODE,apx:APX,harvest:HST,history:hist}))}catch(e){AGBUSY=false}}
+  if(AGPROG){AGPROG.remove();AGPROG=null}
+  AGPROG=addBubble("assistant","<span class='stepchip agrun'>"+T("ag_run")+"</span>");
+  try{window.ipc.postMessage(JSON.stringify({cmd:"agent",message:v,mode:AGMODE,apx:APX,harvest:HST,history:hist}))}catch(e){AGBUSY=false;if(AGPROG){AGPROG.remove();AGPROG=null}}}
 $("asend").onclick=agentSend;
 $("amsg").addEventListener("keydown",e=>{if(e.key==="Enter")agentSend()});
-window.__noralAgentProgress=function(d){if(!d)return;const r=$("agrun");
+window.__noralAgentProgress=function(d){if(!d||!AGPROG)return;
   const chip="<span class='stepchip'>"+(d.step||"?")+". "+esc(d.tool||"")+" "+esc(d.args||"")+"</span>";
-  if(r)r.outerHTML="<div class='steps' id='agsteps'>"+chip+"</div>";
-  else{const s=$("agsteps");if(s)s.innerHTML+=chip}};
-window.__noralAgentResult=function(d){AGBUSY=false;if(!d)return;
-  const box=$("agrun")?$("agrun").closest(".bubble"):null;if(box)box.remove();
-  const steps=(d.steps||[]).map(s=>"<span class='stepchip'>"+esc(s.tool)+" ✓</span>").join("");
+  let s=AGPROG.querySelector(".steps");
+  if(!s)AGPROG.innerHTML="<div class='steps'>"+chip+"</div>";
+  else s.innerHTML+=chip;
+  $("amsgs").scrollTop=$("amsgs").scrollHeight};
+window.__noralAgentResult=function(d){AGBUSY=false;
+  if(AGPROG){AGPROG.remove();AGPROG=null}
+  if(!d)return;
+  const steps=(d.steps||[]).map(s=>{const ok=s.ok!==false;return "<span class='stepchip"+(ok?"":" err")+"'>"+esc(s.tool)+(ok?" ✓":" ✗")+"</span>"}).join("");
   addBubble("assistant","<div class='steps'>"+steps+"</div><div>"+linkify(d.answer||T("ag_empty"))+"</div><div style='margin-top:8px;font-size:11px;color:var(--dim)'>"+esc(d.model||"")+" · "+esc(d.mode||"")+(d.cost_usd>0?" · ~$"+d.cost_usd:" · "+T("ag_free"))+" <button class='copybtn'>"+T("card_copy")+"</button></div>");
   const last=$("amsgs").lastChild;if(last){const cb=last.querySelector(".copybtn");if(cb)cb.onclick=()=>copyText(d.answer||"");}
   AGHIST.push({role:"assistant",content:d.answer||""});

@@ -775,9 +775,10 @@ fn ajan(message: &str, mode: &str) {
     let mut seen_q = std::collections::HashSet::new();
     let mut adim = 0usize;
     for _step in 0..6 {
-        let spinner = spin("model düşünüyor…");
-        let sonuc = nim::chat(&key, nim::DEFAULT_MODEL, &messages, &tools);
-        spinner.stop();
+        let (sh, ss) = spin("model düşünüyor…");
+        let sonuc = nim::chat(&key, nim::DEFAULT_MODEL, &messages, &tools, None);
+        ss.store(true, Ordering::Relaxed);
+        let _ = sh.join();
         let reply = match sonuc {
             Ok(r) => r,
             Err(e) => {
@@ -813,30 +814,53 @@ fn ajan(message: &str, mode: &str) {
             tool_calls: Some(reply.tool_calls.iter().map(|t| t.to_out()).collect()),
             tool_call_id: None,
         });
-        execute_cli_turn(
-            &reply.tool_calls,
-            &mut seen_q,
-            &mut evidence,
-            &mut messages,
-            |job| match job {
-                CliNetJob::WebSearch { query } => {
-                    let (cands, _, _, _) = fetch::live_search(&query, false, 1);
-                    let ranked = research::rank(&research::NeuralRank, &snap.net, &query, cands);
-                    let ev: Vec<String> = ranked
-                        .iter()
-                        .take(5)
-                        .map(|c| {
-                            format!(
-                                "- {} ({})",
-                                c.title.chars().take(90).collect::<String>(),
-                                c.url
-                            )
-                        })
-                        .collect();
-                    let top: Vec<serde_json::Value> = ranked
-                        .into_iter()
-                        .take(12)
-                        .map(|c| {
+        for tc in &reply.tool_calls {
+            let out = if let Some(err) = &tc.parse_error {
+                serde_json::json!({"error": format!("geçersiz araç argümanı: {}", err)}).to_string()
+            } else {
+                match tc.name.as_str() {
+                "web_search" => {
+                    let q = tc.args.get("query").and_then(|x| x.as_str()).unwrap_or("");
+                    let qn = q.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !seen_q.insert(qn) {
+                        serde_json::json!({"error": "bu sorguyu zaten aradın."}).to_string()
+                    } else {
+                        let (cands, _, _, _) = fetch::live_search(q, false, 1);
+                        let ranked = research::rank(&research::NeuralRank, &snap.net, q, cands);
+                        for c in ranked.iter().take(5) {
+                            if evidence.len() < 10 {
+                                evidence.push(format!(
+                                    "- {} ({})",
+                                    c.title.chars().take(90).collect::<String>(),
+                                    c.url
+                                ));
+                            }
+                        }
+                        let top: Vec<serde_json::Value> = ranked
+                            .into_iter()
+                            .take(12)
+                            .map(|c| {
+                                serde_json::json!({
+                                    "title": c.title,
+                                    "url": c.url,
+                                    "snippet": c.snippet.chars().take(220).collect::<String>(),
+                                })
+                            })
+                            .collect();
+                        serde_json::json!({ "results": top }).to_string()
+                    }
+                }
+                "fetch_page" => {
+                    let u = tc.args.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                    match fetch::fetch_page(u) {
+                        Some(p) => {
+                            if evidence.len() < 10 {
+                                evidence.push(format!(
+                                    "- SAYFA {}: {}",
+                                    p.title.chars().take(80).collect::<String>(),
+                                    p.text.chars().take(300).collect::<String>()
+                                ));
+                            }
                             serde_json::json!({
                                 "title": c.title,
                                 "url": c.url,
@@ -849,27 +873,16 @@ fn ajan(message: &str, mode: &str) {
                         evidence: ev,
                     }
                 }
-                CliNetJob::FetchPage { url } => match fetch::fetch_page(&url) {
-                    Some(p) => {
-                        let ev = vec![format!(
-                            "- SAYFA {}: {}",
-                            p.title.chars().take(80).collect::<String>(),
-                            p.text.chars().take(300).collect::<String>()
-                        )];
-                        let out = serde_json::json!({
-                            "title": p.title.chars().take(200).collect::<String>(),
-                            "text": p.text.chars().take(2500).collect::<String>(),
-                        })
-                        .to_string();
-                        ToolOutcome { out, evidence: ev }
-                    }
-                    None => ToolOutcome {
-                        out: serde_json::json!({"error": "sayfa çekilemedi"}).to_string(),
-                        evidence: Vec::new(),
-                    },
-                },
-            },
-        );
+                _ => serde_json::json!({"note": "CLI'de sekme/harvest yok; URL'leri yanıtta listele."}).to_string(),
+                }
+            };
+            messages.push(nim::Msg {
+                role: "tool".into(),
+                content: out,
+                tool_calls: None,
+                tool_call_id: Some(tc.id.clone()),
+            });
+        }
     }
     if !evidence.is_empty() {
         println!("{}{}── bulgular ──{}", p.b, p.cy, p.rst);

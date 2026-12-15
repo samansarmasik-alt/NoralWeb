@@ -1146,16 +1146,23 @@ fn execute_desktop_turn<C, MkCtx, ExecNet, OpenTab, EmitProg>(
     }
 }
 
-fn run_agent(
-    proxy: EventLoopProxy<UserEvent>,
-    state: Arc<Mutex<neural::TrainState>>,
-    key: String,
-    mode: String,
-    message: String,
-    history: Vec<HistMsg>,
-    apx: u8,
+const MAX_TOOL_JSON_CHARS: usize = 3950;
+
+fn trunc_chars(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+fn json_char_len(v: &serde_json::Value) -> usize {
+    serde_json::to_string(v).map(|s| s.chars().count()).unwrap_or(usize::MAX)
+}
+
+/// Ajan geçmişini temizler: yalnızca `user` ve `assistant` rolleri aktarılır (`tool` düşürülür).
+fn prepare_agent_messages(
+    mode: &str,
     harvest_on: bool,
-) {
+    message: &str,
+    history: Vec<HistMsg>,
+) -> Vec<nim::Msg> {
     let mode = if mode == "osint" { "osint" } else { "arastirma" };
     let mut sys = nim::sys_prompt(mode);
     if harvest_on {
@@ -1167,56 +1174,244 @@ fn run_agent(
         tool_calls: None,
         tool_call_id: None,
     }];
-    let start = std::time::Instant::now();
+    let mut filtered: Vec<HistMsg> = history
+        .into_iter()
+        .filter(|h| h.role == "user" || h.role == "assistant")
+        .collect();
     // Aynı mesaj hem geçmişte hem güncelde gelirse tekille (ardışık kopya 500 yapıyor).
-    let mut history = history;
-    while history
+    while filtered
         .last()
         .map(|h| h.content.trim() == message.trim() && !message.trim().is_empty())
         .unwrap_or(false)
     {
-        history.pop();
+        filtered.pop();
     }
-    for h in history.iter().rev().take(10).collect::<Vec<_>>().into_iter().rev() {
-        let role = if h.role == "assistant" || h.role == "tool" {
-            h.role.clone()
-        } else {
-            "user".into()
-        };
+    for h in filtered.iter().rev().take(10).collect::<Vec<_>>().into_iter().rev() {
         messages.push(nim::Msg {
-            role,
-            content: h.content.chars().take(2000).collect(),
+            role: h.role.clone(),
+            content: trunc_chars(&h.content, 2000),
             tool_calls: None,
             tool_call_id: None,
         });
     }
     messages.push(nim::Msg {
         role: "user".into(),
-        content: message.chars().take(2000).collect(),
+        content: trunc_chars(message, 2000),
         tool_calls: None,
         tool_call_id: None,
     });
+    messages
+}
+
+fn build_web_search_payload(ranked: Vec<research::Ranked>) -> serde_json::Value {
+    let mut top: Vec<serde_json::Value> = ranked
+        .into_iter()
+        .take(12)
+        .map(|c| {
+            serde_json::json!({
+                "title": trunc_chars(&c.title, 120),
+                "url": trunc_chars(&c.url, 220),
+                "snippet": trunc_chars(&c.snippet, 160),
+                "source": trunc_chars(&c.source, 40),
+                "neural": c.detail.neural,
+            })
+        })
+        .collect();
+    loop {
+        let val = serde_json::json!({ "results": top, "count": top.len() });
+        if json_char_len(&val) <= MAX_TOOL_JSON_CHARS || top.is_empty() {
+            return val;
+        }
+        top.pop();
+    }
+}
+
+fn build_fetch_page_payload(p: fetch::PageData) -> serde_json::Value {
+    let title = trunc_chars(&p.title, 160);
+    let meta_desc = trunc_chars(&p.meta_desc, 240);
+    let og_image = trunc_chars(&p.og_image, 240);
+    let mut links: Vec<serde_json::Value> = p
+        .links
+        .into_iter()
+        .take(10)
+        .map(|(a, u)| {
+            serde_json::json!({
+                "anchor": trunc_chars(&a, 80),
+                "url": trunc_chars(&u, 180),
+            })
+        })
+        .collect();
+    let mut text_cap = 2200usize;
+    loop {
+        let val = serde_json::json!({
+            "title": title,
+            "text": trunc_chars(&p.text, text_cap),
+            "meta_desc": meta_desc,
+            "og_image": og_image,
+            "links": links,
+        });
+        if json_char_len(&val) <= MAX_TOOL_JSON_CHARS {
+            return val;
+        }
+        if text_cap > 0 {
+            text_cap = text_cap / 2;
+        } else if !links.is_empty() {
+            links.pop();
+        } else {
+            return serde_json::json!({
+                "title": trunc_chars(&title, 80),
+                "text": "",
+                "meta_desc": "",
+                "og_image": "",
+                "links": [],
+            });
+        }
+    }
+}
+
+fn build_apinex_contents_payload(title: &str, md: &str) -> serde_json::Value {
+    let title = trunc_chars(title, 160);
+    let mut text_cap = 2800usize;
+    loop {
+        let val = serde_json::json!({
+            "title": title,
+            "text": trunc_chars(md, text_cap),
+            "via": "apinex-contents",
+            "links": [],
+        });
+        if json_char_len(&val) <= MAX_TOOL_JSON_CHARS || text_cap == 0 {
+            return val;
+        }
+        text_cap /= 2;
+    }
+}
+
+fn build_harvest_payload(raw_json: &str) -> (serde_json::Value, bool) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw_json) else {
+        return (serde_json::json!({"error": "hasat çıktısı geçersiz JSON"}), false);
+    };
+    if let Some(err) = v.get("error") {
+        let msg = err
+            .as_str()
+            .map(|s| trunc_chars(s, 300))
+            .unwrap_or_else(|| trunc_chars(&err.to_string(), 300));
+        return (serde_json::json!({"error": msg}), false);
+    }
+    let title = trunc_chars(v.get("title").and_then(|x| x.as_str()).unwrap_or(""), 160);
+    let raw_text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
+    let meta = trunc_chars(v.get("meta").and_then(|x| x.as_str()).unwrap_or(""), 240);
+    let og = trunc_chars(v.get("og").and_then(|x| x.as_str()).unwrap_or(""), 240);
+    let mut links: Vec<serde_json::Value> = v
+        .get("links")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .take(10)
+                .map(|it| {
+                    serde_json::json!({
+                        "t": trunc_chars(it.get("t").and_then(|x| x.as_str()).unwrap_or(""), 80),
+                        "u": trunc_chars(it.get("u").and_then(|x| x.as_str()).unwrap_or(""), 180),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut text_cap = 2200usize;
+    loop {
+        let val = serde_json::json!({
+            "title": title,
+            "text": trunc_chars(raw_text, text_cap),
+            "meta": meta,
+            "og": og,
+            "links": links,
+        });
+        if json_char_len(&val) <= MAX_TOOL_JSON_CHARS {
+            return (val, true);
+        }
+        if text_cap > 0 {
+            text_cap /= 2;
+        } else if !links.is_empty() {
+            links.pop();
+        } else {
+            return (
+                serde_json::json!({
+                    "title": trunc_chars(&title, 80),
+                    "text": "",
+                    "meta": "",
+                    "og": "",
+                    "links": [],
+                }),
+                true,
+            );
+        }
+    }
+}
+
+fn tool_parse_error_payload(tc: &nim::ToolCall) -> Option<(serde_json::Value, bool)> {
+    tc.parse_error.as_ref().map(|err| {
+        (
+            serde_json::json!({
+                "error": format!("geçersiz araç argümanı: {}", trunc_chars(err, 300))
+            }),
+            false,
+        )
+    })
+}
+
+fn finalize_run_cost_usd(accumulated: f64, remaining: f64) -> f64 {
+    ((accumulated + remaining) * 100000.0).round() / 100000.0
+}
+
+fn build_agent_result_payload(
+    mode: &str,
+    answer: String,
+    steps: Vec<serde_json::Value>,
+    evidence: Vec<String>,
+    run_cost_usd: f64,
+    remaining_cost_usd: f64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "mode": mode,
+        "model": nim::DEFAULT_MODEL,
+        "answer": answer,
+        "steps": steps,
+        "evidence": evidence,
+        "cost_usd": finalize_run_cost_usd(run_cost_usd, remaining_cost_usd),
+    })
+}
+
+fn run_agent(
+    proxy: EventLoopProxy<UserEvent>,
+    key: String,
+    mode: String,
+    message: String,
+    history: Vec<HistMsg>,
+    apx: u8,
+    harvest_on: bool,
+) {
+    let mode = if mode == "osint" { "osint" } else { "arastirma" };
+    let mut messages = prepare_agent_messages(mode, harvest_on, &message, history);
+    let start = Instant::now();
+    let deadline = start + std::time::Duration::from_secs(300);
     let tools = nim::tools_schema(harvest_on);
     let mut steps: Vec<serde_json::Value> = Vec::new();
     // Kanıt havuzu: özet turu patlarsa ham bulgularla düşülür.
     let mut evidence: Vec<String> = Vec::new();
     let mut searches = 0u32;
     let mut fetched = false;
-    // Ajan aramaları nöral ağla sıralanır (paylaşılan bellek durumundan anlık kopya alınır).
-    let snap_net = match state.lock() {
-        Ok(s) => s.net.clone(),
-        Err(poisoned) => poisoned.into_inner().net.clone(),
-    };
+    let mut run_cost_usd = 0.0f64;
+    // Ajan aramaları nöral ağla sıralanır (eğitimli ağırlık dosyadan okunur).
+    let snap_net = neural::load_or_train().net;
     // Tekrar-sorgu freni: aynı sorgu bir kez aranır.
     let mut seen_q: std::collections::HashSet<String> = std::collections::HashSet::new();
     let answer = loop {
-        if start.elapsed().as_secs() > 300 {
+        if Instant::now() >= deadline {
             break "Süre doldu (5 dk); bulduklarımla toparlıyorum.".to_string();
         }
         if steps.len() >= nim::MAX_STEPS {
             break String::new();
         }
-        let reply = match nim::chat(&key, nim::DEFAULT_MODEL, &messages, &tools) {
+        let reply = match nim::chat(&key, nim::DEFAULT_MODEL, &messages, &tools, Some(deadline)) {
             Ok(r) => r,
             Err(e) => {
                 break if evidence.is_empty() {
@@ -1235,150 +1430,177 @@ fn run_agent(
             tool_calls: Some(reply.tool_calls.iter().map(|t| t.to_out()).collect()),
             tool_call_id: None,
         });
-        execute_desktop_turn(
-            &reply.tool_calls,
-            harvest_on,
-            &mut seen_q,
-            &mut searches,
-            &mut fetched,
-            &mut evidence,
-            &mut steps,
-            &mut messages,
-            || proxy.clone(),
-            |worker_proxy, job| match job {
-                DesktopNetJob::WebSearch { query } => {
-                    // UI'daki $ ayarına saygı (zayıfken: kuruyunca Apinex girer).
-                    let (mut cands, mut sources, _, _) = fetch::live_search(&query, false, apx);
-                    // Google duvar yedeği: ureq-Google boşsa gizli hasat dene (rank öncesi).
-                    if !sources.iter().any(|s| s.starts_with("Google(")) {
-                        let (h, _) = harvest_google_blocking(worker_proxy, &query);
-                        if !h.is_empty() {
-                            let mut n = 0;
-                            for (t, u) in h {
-                                cands.push(research::Candidate {
-                                    title: t,
-                                    url: u,
-                                    snippet: String::new(),
-                                    source: "harvest-google".into(),
-                                    depth: 0,
-                                    page: String::new(),
-                                });
-                                n += 1;
-                            }
-                            sources.push(format!("Google-H({})", n));
-                        }
-                    }
-                    // Nöral sıralama: en iyiler üste.
-                    let ranked = research::rank(&research::NeuralRank, &snap_net, &query, cands);
-                    let ev: Vec<String> = ranked
-                        .iter()
-                        .take(5)
-                        .map(|c| {
-                            format!(
-                                "• {} ({})",
-                                c.title.chars().take(90).collect::<String>(),
-                                c.url
+        for tc in &reply.tool_calls {
+            let arg_snip = trunc_chars(
+                tc.raw_args
+                    .as_deref()
+                    .unwrap_or(&tc.args.to_string()),
+                120,
+            );
+            let (out_val, ok) = if let Some(err_out) = tool_parse_error_payload(tc) {
+                err_out
+            } else {
+                match tc.name.as_str() {
+                    "web_search" => {
+                        let q = tc.args.get("query").and_then(|x| x.as_str()).unwrap_or("");
+                        let qn = q.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+                        if !seen_q.insert(qn.clone()) {
+                            // AYNI sorgu tekrarı → çalıştırmadan geri çevir, modele yol göster.
+                            (
+                                serde_json::json!({"error": "bu sorguyu zaten aradın (sonuçlar yukarıda). TEKRAR ARAMA YAPMA; fetch_page ile adayları oku ya da tamamen farklı bir açı dene."}),
+                                false,
                             )
-                        })
-                        .collect();
-                    let top: Vec<serde_json::Value> = ranked
-                        .into_iter()
-                        .take(12)
-                        .map(|c| {
-                            serde_json::json!({
-                                "title": c.title,
-                                "url": c.url,
-                                "snippet": c.snippet.chars().take(220).collect::<String>(),
-                                "source": c.source,
-                                "neural": c.detail.neural,
-                            })
-                        })
-                        .collect();
-                    ToolOutcome {
-                        out: serde_json::json!({ "results": top, "count": top.len() }).to_string(),
-                        evidence: ev,
-                    }
-                }
-                DesktopNetJob::FetchPage { url } => match fetch::fetch_page(&url) {
-                    Some(p) => {
-                        let ev = vec![format!(
-                            "• SAYFA {}: {}",
-                            p.title.chars().take(80).collect::<String>(),
-                            p.text.chars().take(300).collect::<String>()
-                        )];
-                        let out = serde_json::json!({
-                            "title": p.title.chars().take(200).collect::<String>(),
-                            "text": p.text.chars().take(2500).collect::<String>(),
-                            "meta_desc": p.meta_desc,
-                            "og_image": p.og_image,
-                            "links": p.links.into_iter().take(14).map(|(a, u)| {
-                                serde_json::json!({"anchor": a.chars().take(120).collect::<String>(), "url": u})
-                            }).collect::<Vec<_>>(),
-                        })
-                        .to_string();
-                        ToolOutcome { out, evidence: ev }
-                    }
-                    // Direkt çekim öldüyse Apinex contents yedeği (bot duvarları için).
-                    None => match fetch::apinex_contents(&url) {
-                        Some((t, md)) => {
-                            let ev = vec![format!(
-                                "• SAYFA(yedek) {}: {}",
-                                t.chars().take(80).collect::<String>(),
-                                md.chars().take(300).collect::<String>()
-                            )];
-                            let out = serde_json::json!({
-                                "title": t.chars().take(200).collect::<String>(),
-                                "text": md,
-                                "via": "apinex-contents",
-                                "links": [],
-                            })
-                            .to_string();
-                            ToolOutcome { out, evidence: ev }
-                        }
-                        None => ToolOutcome {
-                            out: serde_json::json!({"error": "sayfa çekilemedi"}).to_string(),
-                            evidence: Vec::new(),
-                        },
-                    },
-                },
-                DesktopNetJob::Harvest { url } => {
-                    let id = NEXT_HARVEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let _ = worker_proxy.send_event(UserEvent::HarvestReq { id, url, tx });
-                    // 15 sn yedek zamanlayıcı (ana döngü yuvayı düşürür, 8 adım bütçesi erimesin).
-                    let tp = worker_proxy.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_secs(15));
-                        let _ = tp.send_event(UserEvent::HarvestTimeout { id });
-                    });
-                    match rx.recv_timeout(std::time::Duration::from_secs(20)) {
-                        Ok(json) => {
-                            let mut ev = Vec::new();
-                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
-                                let ti = v.get("title").and_then(|x| x.as_str()).unwrap_or("");
-                                let tx2 = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
-                                ev.push(format!(
-                                    "• HASAT {}: {}",
-                                    ti.chars().take(80).collect::<String>(),
-                                    tx2.chars().take(300).collect::<String>()
-                                ));
+                        } else {
+                            searches += 1;
+                            // UI'daki $ ayarına saygı (zayıfken: kuruyunca Apinex girer).
+                            let (mut cands, mut sources, _, search_cost) = fetch::live_search(q, false, apx);
+                            run_cost_usd += search_cost;
+                            // Google duvar yedeği: ureq-Google boşsa gizli hasat dene (rank öncesi).
+                            if !sources.iter().any(|s| s.starts_with("Google(")) {
+                                let (h, _) = harvest_google_blocking(&proxy, q);
+                                if !h.is_empty() {
+                                    let mut n = 0;
+                                    for (t, u) in h {
+                                        cands.push(research::Candidate {
+                                            title: t,
+                                            url: u,
+                                            snippet: String::new(),
+                                            source: "harvest-google".into(),
+                                            depth: 0,
+                                            page: String::new(),
+                                        });
+                                        n += 1;
+                                    }
+                                    sources.push(format!("Google-H({})", n));
+                                }
                             }
-                            ToolOutcome { out: json, evidence: ev }
+                            // Nöral sıralama: en iyiler üste.
+                            let ranked = research::rank(&research::NeuralRank, &snap_net, q, cands);
+                            for c in ranked.iter().take(5) {
+                                if evidence.len() < 10 {
+                                    evidence.push(format!(
+                                        "• {} ({})",
+                                        trunc_chars(&c.title, 90),
+                                        c.url
+                                    ));
+                                }
+                            }
+                            (build_web_search_payload(ranked), true)
                         }
-                        Err(_) => ToolOutcome {
-                            out: serde_json::json!({"error": "hasat zaman aşımı (15sn)"}).to_string(),
-                            evidence: Vec::new(),
-                        },
                     }
+                    "fetch_page" => {
+                        fetched = true;
+                        let u = tc.args.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                        match fetch::fetch_page(u) {
+                            Some(p) => {
+                                if evidence.len() < 10 {
+                                    evidence.push(format!(
+                                        "• SAYFA {}: {}",
+                                        trunc_chars(&p.title, 80),
+                                        trunc_chars(&p.text, 300)
+                                    ));
+                                }
+                                (build_fetch_page_payload(p), true)
+                            }
+                            // Direkt çekim öldüyse Apinex contents yedeği (bot duvarları için).
+                            None => match fetch::apinex_contents(u) {
+                                Some((t, md)) => {
+                                    if evidence.len() < 10 {
+                                        evidence.push(format!(
+                                            "• SAYFA(yedek) {}: {}",
+                                            trunc_chars(&t, 80),
+                                            trunc_chars(&md, 300)
+                                        ));
+                                    }
+                                    (build_apinex_contents_payload(&t, &md), true)
+                                }
+                                None => (serde_json::json!({"error": "sayfa çekilemedi"}), false),
+                            },
+                        }
+                    }
+                    "open_tabs" => {
+                        let arr = tc.args.get("urls").and_then(|x| x.as_array());
+                        let mut opened = Vec::new();
+                        if let Some(arr) = arr {
+                            for it in arr.iter().take(5) {
+                                if let Some(u) = it.as_str() {
+                                    // Yalnızca http/https/about:blank açılır, gerisi elenir.
+                                    if url_izinli(u) {
+                                        let _ = proxy.send_event(UserEvent::OpenTab(u.to_string()));
+                                        opened.push(u.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        (serde_json::json!({"opened": opened, "count": opened.len()}), true)
+                    }
+                    // Deneysel hasat: gizli gerçek-tarayıcıda ekran verisini çeker.
+                    "harvest" => {
+                        if !harvest_on {
+                            (serde_json::json!({"error": "deneysel hasat kapalı — ayarlardan aç"}), false)
+                        } else {
+                            let u = tc.args.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                            if !(u.starts_with("http://") || u.starts_with("https://")) {
+                                (serde_json::json!({"error": "geçersiz url"}), false)
+                            } else {
+                                let id = NEXT_HARVEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                let _ = proxy.send_event(UserEvent::HarvestReq {
+                                    id,
+                                    url: u.to_string(),
+                                    tx,
+                                });
+                                // 15 sn yedek zamanlayıcı (ana döngü yuvayı düşürür, 8 adım bütçesi erimesin).
+                                let tp = proxy.clone();
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(std::time::Duration::from_secs(15));
+                                    let _ = tp.send_event(UserEvent::HarvestTimeout { id });
+                                });
+                                match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+                                    Ok(json) => {
+                                        let (val, ok) = build_harvest_payload(&json);
+                                        if ok && evidence.len() < 10 {
+                                            let ti = val.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                                            let tx2 = val.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                                            evidence.push(format!(
+                                                "• HASAT {}: {}",
+                                                trunc_chars(ti, 80),
+                                                trunc_chars(tx2, 300)
+                                            ));
+                                        }
+                                        (val, ok)
+                                    }
+                                    Err(_) => (serde_json::json!({"error": "hasat zaman aşımı (15sn)"}), false),
+                                }
+                            }
+                        }
+                    }
+                    "open_tab" => {
+                        let u = tc.args.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                        if url_izinli(u) {
+                            let _ = proxy.send_event(UserEvent::OpenTab(u.to_string()));
+                            (serde_json::json!({"opened": u}), true)
+                        } else {
+                            (serde_json::json!({"error": "geçersiz url"}), false)
+                        }
+                    }
+                    other => (serde_json::json!({"error": format!("bilinmeyen araç: {}", other)}), false),
                 }
-            },
-            |u| {
-                let _ = proxy.send_event(UserEvent::OpenTab(u.to_string()));
-            },
-            |j| {
+            };
+            steps.push(serde_json::json!({"tool": tc.name, "args": arg_snip, "ok": ok}));
+            let prog = serde_json::json!({"step": steps.len(), "tool": tc.name, "args": arg_snip});
+            if let Ok(j) = serde_json::to_string(&prog) {
                 let _ = proxy.send_event(UserEvent::AgentProgress(j));
-            },
-        );
+            }
+            let out_json = serde_json::to_string(&out_val)
+                .unwrap_or_else(|_| r#"{"error":"araç çıktısı serileştirilemedi"}"#.to_string());
+            messages.push(nim::Msg {
+                role: "tool".into(),
+                content: out_json,
+                tool_calls: None,
+                tool_call_id: Some(tc.id.clone()),
+            });
+        }
         // Arama freni: 4 aramadan sonra hâlâ sayfa okunmadıysa oku.
         if searches >= 4 && !fetched {
             fetched = true; // bir kez uyar
@@ -1398,7 +1620,7 @@ fn run_agent(
             tool_calls: None,
             tool_call_id: None,
         });
-        nim::chat(&key, nim::DEFAULT_MODEL, &messages, &serde_json::json!([]))
+        nim::chat(&key, nim::DEFAULT_MODEL, &messages, &serde_json::json!([]), Some(deadline))
             .map(|r| r.content)
             .unwrap_or_else(|e| {
                 if evidence.is_empty() {
@@ -1424,14 +1646,14 @@ fn run_agent(
     } else {
         answer
     };
-    let payload = serde_json::json!({
-        "mode": mode,
-        "model": nim::DEFAULT_MODEL,
-        "answer": answer,
-        "steps": steps,
-        "evidence": evidence,
-        "cost_usd": (fetch::take_cost_usd() * 100000.0).round() / 100000.0,
-    });
+    let payload = build_agent_result_payload(
+        mode,
+        answer,
+        steps,
+        evidence,
+        run_cost_usd,
+        fetch::take_cost_usd(),
+    );
     if let Ok(json) = serde_json::to_string(&payload) {
         let _ = proxy.send_event(UserEvent::AgentResult(json));
     }
@@ -2314,5 +2536,148 @@ mod agent_batch_tests {
         eprintln!("desktop 4x250ms (cap=3): serial={:?} parallel={:?} speedup={:.2}x", serial_4, par_4, speedup_4);
         assert!(par_4 < Duration::from_millis(700), "4-call batch appears sequential: {par_4:?}");
         assert!(speedup_4 >= 1.7, "expected clear parallel speedup on 4-call batch, got {speedup_4:.2}x");
+    }
+}
+
+#[cfg(test)]
+mod agent_tests {
+    use super::*;
+
+    #[test]
+    fn history_sanitization_drops_tool_role_and_never_emits_orphaned_tool_msg() {
+        let history = vec![
+            HistMsg { role: "user".into(), content: "ilk soru".into() },
+            HistMsg { role: "assistant".into(), content: "ilk yanit".into() },
+            HistMsg { role: "tool".into(), content: r#"{"results":[]}"#.into() },
+            HistMsg { role: "system".into(), content: "enjekte sistem".into() },
+            HistMsg { role: "user".into(), content: "takip sorusu".into() },
+        ];
+        let msgs = prepare_agent_messages("arastirma", false, "takip sorusu", history);
+        assert_eq!(msgs[0].role, "system");
+        // No tool message with tool_call_id: None (in fact, no tool role at all).
+        assert!(msgs.iter().all(|m| m.role != "tool"));
+        assert!(msgs.iter().skip(1).all(|m| m.role == "user" || m.role == "assistant"));
+        assert_eq!(msgs.len(), 4); // system + user("ilk soru") + assistant("ilk yanit") + user("takip sorusu")
+        assert_eq!(msgs[1].content, "ilk soru");
+        assert_eq!(msgs[2].content, "ilk yanit");
+        assert_eq!(msgs[3].content, "takip sorusu");
+    }
+
+    #[test]
+    fn malformed_tool_call_returns_structured_json_error_without_executing() {
+        let reply = nim::parse_reply(
+            r#"{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_99","type":"function","function":{"name":"web_search","arguments":"{broken"}}]}}]}"#,
+        )
+        .unwrap();
+        let tc = &reply.tool_calls[0];
+        let (val, ok) = tool_parse_error_payload(tc).expect("parse error must be captured");
+        assert!(!ok);
+        assert!(val.get("error").and_then(|e| e.as_str()).is_some());
+        let serialized = serde_json::to_string(&val).unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&serialized).is_ok());
+    }
+
+    #[test]
+    fn large_payloads_stay_valid_json_under_4000_chars_with_ok_true_even_containing_error() {
+        // 1. web_search
+        let ranked: Vec<research::Ranked> = (0..12)
+            .map(|i| research::Ranked {
+                title: format!("error title {} {}", i, "x".repeat(200)),
+                url: format!("https://example.com/error/{}/{}", i, "a".repeat(300)),
+                snippet: format!("error \"quoted\"\nline {}", "s".repeat(400)),
+                source: "apinex".into(),
+                score: 0.9,
+                detail: research::ScoreDetail {
+                    bm25: 0.5,
+                    cosine: 0.5,
+                    authority: 0.5,
+                    neural: 0.8,
+                    classic_norm: 0.5,
+                    mmr_penalty: 0.0,
+                },
+                feats: [0.0; neural::N_IN],
+                hidden: [0.0; neural::H2],
+            })
+            .collect();
+        let ws = build_web_search_payload(ranked);
+        let ws_s = serde_json::to_string(&ws).unwrap();
+        assert!(ws_s.chars().count() < 4000, "web_search len={}", ws_s.chars().count());
+        assert!(serde_json::from_str::<serde_json::Value>(&ws_s).is_ok());
+        assert!(ws_s.contains("error"));
+
+        // 2. fetch_page
+        let page = fetch::PageData {
+            title: format!("HTTP error guide {}", "t".repeat(300)),
+            text: format!("error handling \"quotes\"\n{}", "body ".repeat(2000)),
+            meta_desc: format!("error meta {}", "m".repeat(500)),
+            og_image: format!("https://example.com/{}.png", "i".repeat(400)),
+            links: (0..20)
+                .map(|i| (format!("error link {} {}", i, "a".repeat(150)), format!("https://example.com/{}/{}", i, "u".repeat(250))))
+                .collect(),
+        };
+        let fp = build_fetch_page_payload(page);
+        let fp_s = serde_json::to_string(&fp).unwrap();
+        assert!(fp_s.chars().count() < 4000, "fetch_page len={}", fp_s.chars().count());
+        assert!(serde_json::from_str::<serde_json::Value>(&fp_s).is_ok());
+        assert!(fp_s.contains("error"));
+
+        // 3. apinex_contents
+        let apx_md = format!("# error report\n\"escaped\"\n{}", "content ".repeat(1500));
+        let apx = build_apinex_contents_payload(&format!("error title {}", "z".repeat(300)), &apx_md);
+        let apx_s = serde_json::to_string(&apx).unwrap();
+        assert!(apx_s.chars().count() < 4000, "apinex_contents len={}", apx_s.chars().count());
+        assert!(serde_json::from_str::<serde_json::Value>(&apx_s).is_ok());
+        assert!(apx_s.contains("error"));
+
+        // 4. harvest (valid page containing the word "error" in content -> ok: true)
+        let raw_harvest = serde_json::json!({
+            "title": format!("error page {}", "h".repeat(300)),
+            "text": format!("This page discusses error codes and \"quotes\"\n{}", "w".repeat(5000)),
+            "meta": "error meta ".repeat(60),
+            "og": "https://example.com/og.png",
+            "links": (0..25).map(|i| serde_json::json!({
+                "t": format!("error link {}", i),
+                "u": format!("https://example.com/p/{}/{}", i, "q".repeat(250)),
+            })).collect::<Vec<_>>(),
+        })
+        .to_string();
+        let (hv, hv_ok) = build_harvest_payload(&raw_harvest);
+        assert!(hv_ok, "harvest with word 'error' in body must still be ok: true");
+        let hv_s = serde_json::to_string(&hv).unwrap();
+        assert!(hv_s.chars().count() < 4000, "harvest len={}", hv_s.chars().count());
+        assert!(serde_json::from_str::<serde_json::Value>(&hv_s).is_ok());
+        assert!(hv_s.contains("error"));
+
+        // Harvest explicit error object -> ok: false
+        let (hv_err, hv_err_ok) = build_harvest_payload(r#"{"error":"hasat zaman aşımı"}"#);
+        assert!(!hv_err_ok);
+        assert_eq!(hv_err["error"], "hasat zaman aşımı");
+    }
+
+    #[test]
+    fn agent_result_combines_live_search_and_apinex_contents_costs() {
+        // Simulate two web_search calls returning costs from live_search (which drains API_COST_MICRO)
+        // plus a subsequent apinex_contents call cost left in API_COST_MICRO.
+        let mut run_cost_usd = 0.0f64;
+        let search_cost_1 = 0.00025;
+        let search_cost_2 = 0.00025;
+        run_cost_usd += search_cost_1;
+        run_cost_usd += search_cost_2;
+        let apinex_contents_cost = 0.00005;
+
+        let payload = build_agent_result_payload(
+            "arastirma",
+            "Yanıt".into(),
+            vec![
+                serde_json::json!({"tool": "web_search", "args": "q1", "ok": true}),
+                serde_json::json!({"tool": "fetch_page", "args": "u1", "ok": true}),
+            ],
+            vec!["• Kanıt".into()],
+            run_cost_usd,
+            apinex_contents_cost,
+        );
+        assert_eq!(payload["cost_usd"], serde_json::json!(0.00055));
+        assert_eq!(payload["steps"][0]["ok"], serde_json::json!(true));
+        assert_eq!(payload["steps"][1]["ok"], serde_json::json!(true));
     }
 }
