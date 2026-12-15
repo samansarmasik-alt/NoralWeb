@@ -8,58 +8,65 @@
 :root{
   --bg:#070b12; --bg2:#0b111c; --panel:rgba(17,24,39,.72); --panel-solid:#101827;
   --line:rgba(148,163,184,.14); --line2:rgba(148,163,184,.22);
-  --txt:#e9eff8; --dim:#8b96ab;
+  --border-control:#64748b; --focus-ring:#38bdf8;
+  --txt:#e9eff8; --dim:#8b96ab; --txt-muted:#94a3b8;
   --acc1:#8b5cf6; --acc2:#22d3ee;
-  --grad:linear-gradient(135deg,#8b5cf6,#22d3ee);
+  --on-grad:#070b12;
+  --grad:linear-gradient(135deg,#a78bfa,#22d3ee);
   --r:14px; --font:Inter,"Segoe UI",system-ui,-apple-system,Roboto,sans-serif;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
-body{background:var(--bg);color:var(--txt);font:14px/1.5 var(--font);display:flex;overflow:hidden}
+body{background:var(--bg);color:var(--txt);font:14px/1.5 var(--font);display:flex;overflow-x:hidden}
 body::before{content:"";position:fixed;inset:0;pointer-events:none;
   background:radial-gradient(900px 480px at 12% -8%,rgba(139,92,246,.14),transparent 60%),
              radial-gradient(800px 420px at 88% 108%,rgba(34,211,238,.10),transparent 60%);}
 ::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:#26314a;border-radius:8px;border:2px solid var(--bg)}
 button{font:inherit;color:inherit}
 :is(button,a,input,select,textarea,[tabindex]):focus-visible{outline:2px solid var(--acc2);outline-offset:2px}
+.skip-link{position:fixed;left:-9999px;top:8px;z-index:100;background:#0d1424;color:var(--txt);border:2px solid var(--acc2);border-radius:10px;padding:8px 14px;font-weight:700;text-decoration:none}
+.skip-link:focus-visible{left:8px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 /* ---------- sidebar ---------- */
 #side{width:248px;flex:none;background:var(--panel);backdrop-filter:blur(18px);border-right:1px solid var(--line);
   display:flex;flex-direction:column;padding:14px 12px;gap:12px;z-index:2}
+body.side-collapsed #side{display:none}
+#sideBackdrop{display:none;position:fixed;inset:0;z-index:35;background:rgba(3,6,12,.6);backdrop-filter:blur(4px)}
 #brand{display:flex;align-items:center;gap:10px;padding:2px 6px}
 #brand svg{filter:drop-shadow(0 0 10px rgba(139,92,246,.55))}
 #brand b{font-size:15px;letter-spacing:.14em}
 #brand small{display:block;font-size:10px;letter-spacing:.08em;color:var(--dim);font-weight:400}
 .sidehead{font-size:10.5px;letter-spacing:.14em;color:var(--dim);padding:2px 8px;display:flex;justify-content:space-between;align-items:center}
 #tabcount{background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:10px;padding:0 8px;font-size:10.5px}
-#tabs{display:flex;flex-direction:column;gap:7px;overflow-y:auto;flex:1;padding:2px}
-.tab{display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.028);border:1px solid var(--line);
-  border-radius:11px;padding:8px 9px;transition:.16s;min-width:0}
+#tabs{display:flex;flex-direction:column;gap:7px;overflow-y:auto;flex:1;padding:4px}
+.tab{display:flex;align-items:center;gap:4px;background:rgba(255,255,255,.028);border:1px solid var(--line);
+  border-radius:11px;padding:3px 6px 3px 3px;transition:.16s;min-width:0}
 .tab:hover{border-color:var(--line2);transform:translateX(1px)}
 .tab.on{border:1px solid transparent;background:linear-gradient(rgba(20,28,46,.92),rgba(20,28,46,.92)) padding-box,var(--grad) border-box}
-.tabbtn{flex:1;min-width:0;display:flex;align-items:center;gap:9px;background:none;border:0;padding:0;text-align:left;cursor:pointer;border-radius:8px}
+.tabbtn{flex:1;min-width:0;display:flex;align-items:center;gap:9px;border:0;background:none;padding:5px 6px;border-radius:8px;cursor:pointer;text-align:left}
 .avatar{flex:none;width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center;
   font-size:12px;font-weight:700;color:#fff}
 .tab .tt{min-width:0;flex:1;display:block}
 .tab .tt .ttitle{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tab .tt small{display:block;font-size:10.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tab .x{flex:none;border:0;background:none;color:var(--dim);cursor:pointer;font-size:13px;padding:2px 5px;border-radius:6px;opacity:0}
-.tab:hover .x,.tab:focus-within .x,.tab .x:focus-visible{opacity:1}.tab .x:hover{color:#ff7b7b;background:rgba(255,80,80,.1)}
-#newtab{background:transparent;border:1px dashed var(--line2);color:var(--dim);border-radius:11px;padding:9px;cursor:pointer;transition:.18s}
+.tab .x{flex:none;border:0;background:none;color:var(--dim);cursor:pointer;font-size:13px;min-width:24px;min-height:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;opacity:.65;transition:color .15s,background .15s}
+.tab:hover .x,.tab:focus-within .x,.tab .x:hover,.tab .x:focus-visible{opacity:1}.tab .x:hover{color:#ff7b7b;background:rgba(255,80,80,.1)}
+#newtab{background:transparent;border:1px dashed var(--border-control);color:var(--dim);border-radius:11px;padding:9px;cursor:pointer;transition:.18s}
 #newtab:hover{color:var(--txt);border-color:var(--acc1)}
 #status{font-size:11px;color:var(--dim);display:flex;align-items:center;gap:7px;padding:4px 8px}
 #apikeys{border-top:1px solid var(--line);padding-top:10px}
 #keyrow{display:flex;gap:6px}
-#keysvc{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;color:var(--txt);font-size:11.5px;padding:7px 4px;max-width:82px}
-#keysvc:focus-visible,#bravekey:focus-visible,#gatekey:focus-visible,#amsg:focus-visible{border-color:var(--acc2);outline:2px solid var(--acc2);outline-offset:2px}
-#bravekey{flex:1;min-width:0;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;color:var(--txt);font-size:11.5px;padding:7px 9px}
+#keysvc{background:rgba(255,255,255,.04);border:1px solid var(--border-control);border-radius:8px;color:var(--txt);font-size:11.5px;padding:7px 4px;max-width:82px}
+#keysvc:focus-visible,#bravekey:focus-visible,#gatekey:focus-visible,#amsg:focus-visible{border-color:var(--focus-ring);outline:2px solid var(--focus-ring);outline-offset:2px}
+#bravekey{flex:1;min-width:0;background:rgba(255,255,255,.04);border:1px solid var(--border-control);border-radius:8px;color:var(--txt);font-size:11.5px;padding:7px 9px}
 #bravekey:focus{border-color:var(--acc1)}
-#keysave{background:rgba(255,255,255,.05);border:1px solid var(--line2);border-radius:8px;font-size:11.5px;padding:7px 11px;cursor:pointer}
+#keysave{background:rgba(255,255,255,.05);border:1px solid var(--border-control);border-radius:8px;font-size:11.5px;padding:7px 11px;cursor:pointer}
 #keysave:hover{border-color:var(--acc1)}
 #keystat{font-size:10.5px;color:var(--dim);padding:6px 8px 0}
 /* ---------- ajan ---------- */
 #agent{display:none;flex:1;flex-direction:column;min-height:0;max-width:860px;width:100%;margin:0 auto;padding:18px 22px}
 #agent.show{display:flex}
-#agentbar{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+#agentbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
 #amsgs{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding:6px 2px}
 .bubble{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 15px;font-size:13.5px;max-width:100%;word-wrap:break-word}
 .bubble.user{background:linear-gradient(#141c2e,#141c2e) padding-box,var(--grad) border-box;border:1px solid transparent;align-self:flex-end;max-width:85%}
@@ -68,53 +75,58 @@ button{font:inherit;color:inherit}
 .bubble .steps{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
 .stepchip{font-size:10.5px;border:1px solid var(--line2);border-radius:12px;padding:2px 9px;color:var(--acc2);background:rgba(34,211,238,.05)}
 #ainput{display:flex;gap:8px;padding-top:12px}
-#amsg{flex:1;background:rgba(255,255,255,.045);border:1px solid var(--line);border-radius:12px;color:var(--txt);font:inherit;font-size:14px;padding:11px 14px}
+#amsg{flex:1;min-width:0;background:rgba(255,255,255,.045);border:1px solid var(--border-control);border-radius:12px;color:var(--txt);font:inherit;font-size:14px;padding:11px 14px}
 #amsg:focus{border-color:var(--acc1)}
-#asend{background:var(--grad);border:0;border-radius:11px;color:#fff;font-weight:700;padding:10px 22px;cursor:pointer}
+#asend{background:var(--grad);border:0;border-radius:11px;color:var(--on-grad);font-weight:700;padding:10px 22px;cursor:pointer}
 /* ---------- giriş kapısı ---------- */
 #gate{position:fixed;inset:0;z-index:50;background:rgba(3,6,12,.82);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center}
 #gatecard{background:#0d1424;border:1px solid var(--line2);border-radius:18px;padding:28px;width:min(430px,92%);text-align:center}
 #gatecard h2{font-size:19px;margin-bottom:8px}
 #gatecard h2 span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 #gatecard p{font-size:12.5px;color:var(--dim);margin-bottom:14px}
-#gatekey{width:100%;background:rgba(255,255,255,.05);border:1px solid var(--line2);border-radius:10px;color:var(--txt);font-size:13px;padding:10px 12px;margin-bottom:10px}
+#gatekey{width:100%;background:rgba(255,255,255,.05);border:1px solid var(--border-control);border-radius:10px;color:var(--txt);font-size:13px;padding:10px 12px;margin-bottom:10px}
 #gatekey:focus{border-color:var(--acc2)}
-#gatego{width:100%;background:var(--grad);border:0;border-radius:10px;color:#fff;font-weight:700;padding:11px;cursor:pointer;font-size:14px}
-#gateskip{background:none;border:0;color:var(--dim);font-size:12px;margin-top:10px;cursor:pointer}
+#gatego{width:100%;background:var(--grad);border:0;border-radius:10px;color:var(--on-grad);font-weight:700;padding:11px;cursor:pointer;font-size:14px}
+#gateskip{background:none;border:0;color:var(--dim);font-size:12px;margin-top:10px;cursor:pointer;min-width:24px;min-height:28px;padding:6px 12px;border-radius:8px}
 #gateskip:hover{color:var(--txt)}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--grad);box-shadow:0 0 8px rgba(139,92,246,.8);animation:pulse 2.4s infinite}
 @keyframes pulse{50%{opacity:.45}}
 /* ---------- main ---------- */
-#main{flex:1;display:flex;flex-direction:column;min-width:0;z-index:1}
-#bar{display:flex;gap:8px;padding:12px 16px;align-items:center;border-bottom:1px solid var(--line);background:rgba(7,11,18,.6);backdrop-filter:blur(14px)}
-.navbtn{width:34px;height:34px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line);
+#main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;overflow-y:auto;z-index:1}
+#bar{flex:none;position:relative;z-index:6;display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;align-items:center;border-bottom:1px solid var(--line);background:rgba(7,11,18,.6);backdrop-filter:blur(14px)}
+.navbtn{width:34px;height:34px;min-width:34px;min-height:34px;flex-shrink:0;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line);
   cursor:pointer;font-size:15px;display:flex;align-items:center;justify-content:center;transition:.16s;color:var(--dim)}
 .navbtn:hover{color:var(--txt);border-color:var(--line2)}
-#omnibox{flex:1;display:flex;align-items:center;gap:9px;background:rgba(255,255,255,.045);border:1px solid var(--line);
+.navbtn--text{width:auto;min-width:34px;height:auto;min-height:34px;padding:0 12px;white-space:nowrap;flex-shrink:0;font-size:12px;font-weight:800}
+#netBtn{border:1px solid transparent;background:linear-gradient(#0d1424,#0d1424) padding-box,var(--grad) border-box}
+#omnibox{flex:1 1 220px;min-width:0;display:flex;align-items:center;gap:9px;background:rgba(255,255,255,.045);border:1px solid var(--line);
   border-radius:12px;padding:0 8px 0 13px;transition:.18s}
 #omnibox:focus-within{border:1px solid transparent;background:linear-gradient(#0d1424,#0d1424) padding-box,var(--grad) border-box;box-shadow:0 0 0 3px rgba(34,211,238,.22)}
 #nbadge{flex:none;font-size:10px;font-weight:800;letter-spacing:.06em;background:var(--grad);border-radius:7px;padding:3px 7px;color:#fff}
-#addr{flex:1;background:none;border:0;outline:0;color:var(--txt);font:inherit;padding:9px 0}
+#addr{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--txt);font:inherit;padding:9px 0}
 #addr:focus-visible{outline:none}
 #addr::placeholder{color:var(--dim)}
-#splitBtn.off{opacity:.45}
+#hstBtn{width:auto;padding:0 10px;font-size:12px;font-weight:800}
+#splitBtn.off,#hstBtn.off{opacity:1;color:var(--txt-muted);background:rgba(15,23,42,.75);border:1px dashed var(--border-control)}
+#splitBtn.off:hover,#hstBtn.off:hover{color:var(--txt);border-color:var(--txt-muted)}
 /* ---------- views ---------- */
 #views{flex:1;display:flex;min-height:0;position:relative}
 .viewwrap{flex:1;display:flex;flex-direction:column;min-width:0}
 .viewwrap+.viewwrap{border-left:1px solid var(--line)}
 iframe{flex:1;width:100%;border:0;background:#fff}
 /* start page */
-#start{flex:1;overflow-y:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:40px;text-align:center}
+#start{flex:1;overflow-y:auto;display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:18px;padding:40px;text-align:center}
+#start>*{flex-shrink:0}
 #start .logo{filter:drop-shadow(0 0 26px rgba(139,92,246,.5))}
 #start h1{font-size:34px;font-weight:800;letter-spacing:.01em}
 #start h1 span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 #start p{color:var(--dim);max-width:520px}
-#bigsearch{display:flex;align-items:center;gap:10px;width:min(560px,90%);background:rgba(255,255,255,.05);
-  border:1px solid var(--line2);border-radius:16px;padding:6px 6px 6px 18px}
+#bigsearch{display:flex;align-items:center;gap:10px;width:min(560px,100%);background:rgba(255,255,255,.05);
+  border:1px solid var(--border-control);border-radius:16px;padding:6px 6px 6px 18px}
 #bigsearch:focus-within{border:1px solid transparent;background:linear-gradient(#0d1424,#0d1424) padding-box,var(--grad) border-box;box-shadow:0 0 0 3px rgba(34,211,238,.22)}
-#bigsearch input{flex:1;background:none;border:0;outline:0;color:var(--txt);font-size:15px;padding:10px 0}
+#bigsearch input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--txt);font-size:15px;padding:10px 0}
 #bigsearch input:focus-visible{outline:none}
-#bigsearch button{background:var(--grad);border:0;border-radius:11px;color:#fff;font-weight:700;padding:11px 22px;cursor:pointer}
+#bigsearch button{flex-shrink:0;background:var(--grad);border:0;border-radius:11px;color:var(--on-grad);font-weight:700;padding:11px 22px;cursor:pointer}
 .chips{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
 .chip{font-size:11.5px;color:var(--dim);border:1px solid var(--line);border-radius:20px;padding:5px 12px;background:rgba(255,255,255,.025)}
 .chip b{color:var(--txt)}
@@ -128,8 +140,9 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 #research h2 span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 #rmeta{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 16px;align-items:center;font-size:12px;color:var(--dim)}
 .src{border:1px solid var(--line2);border-radius:16px;padding:3px 11px;background:rgba(34,211,238,.07)}
-#pipe{display:flex;gap:0;margin-bottom:20px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:rgba(255,255,255,.02)}
-.step{flex:1;padding:10px 12px;font-size:12px;color:var(--dim);border-left:1px solid var(--line);position:relative}
+#pipe{display:flex;flex-wrap:wrap;gap:0;margin-bottom:20px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:rgba(255,255,255,.02)}
+.step{flex:1 1 160px;min-width:0;padding:10px 12px;font-size:12px;color:var(--dim);border-left:1px solid var(--line);position:relative}
+.src.silent{opacity:1;color:var(--txt-muted);background:rgba(15,23,42,.75);border:1px dashed var(--border-control)}
 .step:first-child{border-left:0}
 .step b{display:block;color:var(--txt);font-size:12.5px}
 .step.done b::after{content:" ✓";color:#34d399}
@@ -142,7 +155,7 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 .card.pinned .pinbadge{display:inline-block}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}}
 .card .row{display:flex;gap:12px;align-items:flex-start}
-.rank{flex:none;width:30px;height:30px;border-radius:9px;background:var(--grad);font-weight:800;font-size:13px;display:flex;align-items:center;justify-content:center;color:#fff}
+.rank{flex:none;width:30px;height:30px;border-radius:9px;background:var(--grad);font-weight:800;font-size:13px;display:flex;align-items:center;justify-content:center;color:var(--on-grad)}
 .card h3{font-size:15px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;min-width:0}
 .card h3 a{color:var(--txt);text-decoration:none}
 .card h3 a:hover{text-decoration:underline;text-decoration-color:var(--acc1)}
@@ -152,17 +165,16 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 .bubble a{word-break:break-all}
 .ptable td{overflow-wrap:anywhere;word-break:break-word}
 #rmeta .src{max-width:230px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#marks{overflow-y:auto;max-height:32%;padding:2px}
-.mark{display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.028);border:1px solid var(--line);
-  border-radius:10px;padding:7px 9px;margin-bottom:6px;font-size:12px;min-width:0}
+#marks{overflow-y:auto;max-height:32%;padding:4px}
+.mark{display:flex;align-items:center;gap:4px;background:rgba(255,255,255,.028);border:1px solid var(--line);
+  border-radius:10px;padding:3px 6px 3px 3px;margin-bottom:6px;font-size:12px;min-width:0}
 .mark:hover{border-color:var(--line2)}
-.markbtn{flex:1;min-width:0;display:flex;align-items:center;background:none;border:0;padding:0;text-align:left;cursor:pointer;border-radius:6px}
-.markbtn span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mark .x{flex:none;border:0;background:none;color:var(--dim);cursor:pointer;font-size:12px;padding:1px 5px;border-radius:6px;opacity:0}
-.mark:hover .x,.mark:focus-within .x,.mark .x:focus-visible{opacity:1}.mark .x:hover{color:#ff7b7b;background:rgba(255,80,80,.1)}
+.markbtn{flex:1;min-width:0;border:0;background:none;text-align:left;cursor:pointer;padding:4px 6px;border-radius:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mark .x{flex:none;border:0;background:none;color:var(--dim);cursor:pointer;font-size:12px;min-width:24px;min-height:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;opacity:.65;transition:color .15s,background .15s}
+.mark:hover .x,.mark:focus-within .x,.mark .x:hover,.mark .x:focus-visible{opacity:1}.mark .x:hover{color:#ff7b7b;background:rgba(255,80,80,.1)}
 .markempty{font-size:11px;color:var(--dim);padding:2px 8px}
 #recent{margin-top:2px}
-#recent .chip{cursor:pointer}
+#recent .chip{cursor:pointer;min-height:28px}
 #recent .chip:hover{border-color:var(--acc1);color:var(--txt)}
 .scorebar{height:5px;border-radius:4px;background:rgba(255,255,255,.07);margin:11px 0 8px;overflow:hidden}
 .scorebar i{display:block;height:100%;background:var(--grad);border-radius:4px}
@@ -170,22 +182,23 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 .detail b{color:var(--txt);font-variant-numeric:tabular-nums}
 .srcchip{font-size:10.5px;font-weight:700;letter-spacing:.04em;border:1px solid var(--line2);border-radius:12px;padding:2px 9px;color:var(--acc2)}
 .actions{margin-left:auto;display:flex;gap:7px}
-.actions button{font-size:12px;border-radius:9px;padding:6px 13px;cursor:pointer;border:1px solid var(--line2);background:rgba(255,255,255,.04);transition:.15s}
+.actions button{font-size:12px;border-radius:9px;padding:6px 13px;min-width:24px;min-height:28px;cursor:pointer;border:1px solid var(--border-control);background:rgba(255,255,255,.04);transition:border-color .15s,background .15s,color .15s}
 .actions button:hover{border-color:var(--acc1)}
-.actions button.go{background:var(--grad);border:0;color:#fff;font-weight:700}
+.actions button.pinned{border-color:var(--acc2);color:var(--acc2);background:rgba(34,211,238,.12)}
+.actions button.go{background:var(--grad);border:0;color:var(--on-grad);font-weight:700}
 .skel{border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:12px;background:linear-gradient(100deg,rgba(255,255,255,.02) 40%,rgba(255,255,255,.06) 50%,rgba(255,255,255,.02) 60%);background-size:200% 100%;animation:sh 1.3s infinite}
 @keyframes sh{to{background-position:-200% 0}}
 .skel i{display:block;height:12px;border-radius:6px;background:rgba(255,255,255,.07);margin:8px 0}
 #offline{border:1px solid rgba(251,191,36,.4);background:rgba(251,191,36,.06);border-radius:var(--r);padding:16px;margin-bottom:14px;font-size:13px}
-#hint{padding:8px 18px;color:var(--dim);font-size:11.5px;border-top:1px solid var(--line);background:rgba(7,11,18,.6)}
+#hint{flex:none;padding:8px 18px;color:var(--dim);font-size:11.5px;border-top:1px solid var(--line);background:rgba(7,11,18,.6);overflow-wrap:break-word}
 .hidden{display:none!important}
 /* ---------- nöral sağ panel ---------- */
-#neural{position:fixed;top:59px;right:0;bottom:29px;width:328px;z-index:5;background:rgba(11,17,28,.94);
+#neural{position:fixed;top:59px;right:0;bottom:29px;width:min(328px,100vw);max-width:100vw;z-index:5;background:rgba(11,17,28,.94);
   backdrop-filter:blur(20px);border-left:1px solid var(--line2);padding:16px;overflow-y:auto;
   box-shadow:-18px 0 50px rgba(0,0,0,.5);transition:transform .25s ease}
 #neural.hidden{display:block!important;transform:translateX(105%)}
-#neural h3{font-size:13px;letter-spacing:.1em;margin-bottom:2px}
-#neural h3 span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+#neural h2,#neural h3{font-size:13px;letter-spacing:.1em;margin-bottom:2px}
+#neural h2 span,#neural h3 span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 #neural .sub{font-size:11px;color:var(--dim);margin-bottom:10px}
 #neural svg{width:100%;height:auto;background:rgba(255,255,255,.02);border:1px solid var(--line);border-radius:12px}
 #neural .selrow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:10px 0 4px}
@@ -195,7 +208,8 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 #neural .legend{font-size:10.5px;color:var(--dim);margin-top:8px;line-height:1.7}
 #neural .legend i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:5px}
 /* ---------- test modu ---------- */
-.ptable{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:12px}
+.ptable-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin-top:12px}
+.ptable{width:100%;border-collapse:collapse;font-size:12.5px}
 .ptable th{text-align:left;color:var(--dim);font-weight:600;font-size:11px;padding:7px 9px;border-bottom:1px solid var(--line2)}
 .ptable td{padding:8px 9px;border-bottom:1px solid var(--line);vertical-align:top}
 .ptable tr:hover td{background:rgba(255,255,255,.02)}
@@ -204,14 +218,40 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 #testBtn{font-size:12px;border-radius:9px;padding:7px 14px;cursor:pointer;border:1px solid transparent;cursor:pointer;
   background:linear-gradient(#141c2e,#141c2e) padding-box,var(--grad) border-box;color:#fff;font-weight:700}
 #testBtn:hover{filter:brightness(1.2)}
-.modeseg{display:inline-flex;border:1px solid var(--line2);border-radius:10px;overflow:hidden}
-.modeseg button{background:transparent;border:0;color:var(--dim);font-size:12px;padding:6px 14px;cursor:pointer}
-.modeseg button.on{background:var(--grad);color:#fff;font-weight:700}
-.copybtn{font-size:11px;border-radius:8px;padding:5px 11px;cursor:pointer;border:1px solid var(--line2);background:rgba(255,255,255,.04);transition:.15s}
+.modeseg{display:inline-flex;flex-shrink:0;max-width:100%;border:1px solid var(--line2);border-radius:10px;overflow:hidden}
+.modeseg button{background:transparent;border:0;color:var(--dim);font-size:12px;padding:6px 9px;min-height:32px;white-space:nowrap;cursor:pointer}
+.modeseg button.on{background:var(--grad);color:var(--on-grad);font-weight:700}
+.copybtn{font-size:11px;border-radius:8px;padding:5px 11px;cursor:pointer;border:1px solid var(--border-control);background:rgba(255,255,255,.04);transition:.15s}
 .copybtn:hover{border-color:var(--acc1)}
+@media (min-width:1100px){
+  #omnibox{flex:1 1 120px}
+}
+@media (max-width:900px){
+  #side{position:fixed;top:0;left:0;bottom:0;width:min(280px,85vw);z-index:40;background:var(--panel-solid);
+    transform:translateX(-105%);visibility:hidden;transition:transform .22s ease,visibility .22s ease;box-shadow:18px 0 50px rgba(0,0,0,.55)}
+  body.side-collapsed #side{display:flex}
+  body.side-open #side{transform:translateX(0);visibility:visible}
+  body.side-open #sideBackdrop{display:block}
+  #start{justify-content:flex-start;padding:22px 16px}
+  #start h1{font-size:26px}
+  #research{padding:16px 14px}
+  #agent{padding:14px 12px}
+  #hint{padding:8px 12px}
+}
+@media (max-width:640px){
+  #pipe{flex-direction:column}
+  .step{flex:0 0 auto;border-left:0;border-top:1px solid var(--line)}
+  .step:first-child{border-top:0}
+  .modeseg button{padding:6px 8px}
+}
+@media (max-height:560px){
+  #start{justify-content:flex-start;padding:20px 16px}
+}
+button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
 </style>
 </head>
 <body>
+<a id="skip" class="skip-link" href="#content">İçeriğe atla</a>
 <aside id="side">
   <div id="brand">
     <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
@@ -228,24 +268,27 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
   <button type="button" id="newtab">+ Yeni sekme</button>
   <div class="sidehead" id="markshead" style="margin-top:2px"><span id="markhead">YER İMLERİ</span></div>
   <div id="marks"></div>
-  <div id="status"><span class="dot"></span><span id="stxt">motor hazır · mlp-12-48-28-1</span></div>
-  <div id="apikeys"><div id="keyrow"><select id="keysvc" aria-label="API servisi"><option value="apinex">Apinex</option><option value="nim">NIM</option><option value="brave">Brave</option><option value="exa">Exa</option><option value="tavily">Tavily</option><option value="serper">Serper</option><option value="langsearch">LangSearch</option></select><input id="bravekey" type="password" placeholder="API anahtarı" autocomplete="off"><button type="button" id="keysave">Kaydet</button></div><div id="keystat">anahtarlar denetleniyor…</div></div>
+  <div id="status"><span class="dot"></span><span id="stxt" role="status" aria-live="polite" aria-atomic="true">motor hazır · mlp-12-48-28-1</span></div>
+  <div id="apikeys"><div id="keyrow"><select id="keysvc" aria-label="API sağlayıcı"><option value="apinex">Apinex</option><option value="nim">NIM</option><option value="brave">Brave</option><option value="exa">Exa</option><option value="tavily">Tavily</option><option value="serper">Serper</option><option value="langsearch">LangSearch</option></select><input id="bravekey" type="password" placeholder="API anahtarı" aria-label="API anahtarı" autocomplete="off"><button type="button" id="keysave">Kaydet</button></div><div id="keystat" role="status" aria-live="polite" aria-atomic="true">anahtarlar denetleniyor…</div></div>
 </aside>
+<div id="sideBackdrop" aria-hidden="true"></div>
 <div id="main">
-  <div id="bar">
-    <button class="navbtn" id="back" title="Geri">←</button>
-    <button class="navbtn" id="fwd" title="İleri">→</button>
-    <button class="navbtn" id="rel" title="Yenile">⟳</button>
-    <button class="navbtn" id="home" title="Başlangıç">⌂</button>
+  <header id="bar">
+    <button type="button" class="navbtn" id="sideToggle" aria-controls="side" aria-expanded="true" title="Kenar çubuğunu aç/kapat" aria-label="Kenar çubuğunu aç/kapat"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg></button>
+    <button type="button" class="navbtn" id="back" title="Geri">←</button>
+    <button type="button" class="navbtn" id="fwd" title="İleri">→</button>
+    <button type="button" class="navbtn" id="rel" title="Yenile">⟳</button>
+    <button type="button" class="navbtn" id="home" title="Başlangıç">⌂</button>
     <div id="omnibox"><span id="nbadge">N</span><input id="addr" placeholder="URL veya araştırma sorgusu — Enter" spellcheck="false" autocomplete="off"></div>
-    <button class="navbtn off" id="splitBtn" title="Split view (Ctrl+\)">⫿</button>
-    <span class="modeseg" id="deepSeg" title="Tarama derinliği"><button data-d="0">Hızlı</button><button data-d="1" class="on">Derin</button></span>
-    <span class="modeseg" id="apxSeg" title="Apinex web indeksi"><button data-a="2">$Herzaman</button><button data-a="1" class="on">$Zayıfken</button><button data-a="0">$Kapalı</button></span>
-    <button class="navbtn off" id="hstBtn" title="Deneysel hasatçı: gizli gerçek-tarayıcıyla ekran verisi çeker (bot duvarlarını aşar)">HASAT</button>
-    <button class="navbtn" id="agentBtn" title="Agentic ajan (NIM)" style="width:auto;padding:0 12px;font-size:12px;font-weight:800">AJAN</button>
-     <button class="navbtn" id="netBtn" title="Nöral ağ paneli" aria-controls="neural" aria-expanded="false" style="width:auto;padding:0 12px;font-size:12px;font-weight:800;border:1px solid transparent;background:linear-gradient(#0d1424,#0d1424) padding-box,var(--grad) border-box">N-AĞ</button>
-    <button class="navbtn" id="langBtn" title="Dil / Language" style="width:auto;padding:0 12px;font-size:12px;font-weight:800">TR</button>
-  </div>
+    <button type="button" class="navbtn off" id="splitBtn" title="Split view (Ctrl+\)">⫿</button>
+    <span class="modeseg" id="deepSeg" title="Tarama derinliği"><button type="button" data-d="0">Hızlı</button><button type="button" data-d="1" class="on">Derin</button></span>
+    <span class="modeseg" id="apxSeg" title="Apinex web indeksi"><button type="button" data-a="2">$Herzaman</button><button type="button" data-a="1" class="on">$Zayıfken</button><button type="button" data-a="0">$Kapalı</button></span>
+    <button type="button" class="navbtn navbtn--text off" id="hstBtn" title="Deneysel hasatçı: gizli gerçek-tarayıcıyla ekran verisi çeker (bot duvarlarını aşar)">HASAT</button>
+    <button type="button" class="navbtn navbtn--text" id="agentBtn" title="Agentic ajan (NIM)">AJAN</button>
+    <button type="button" class="navbtn navbtn--text" id="netBtn" title="Nöral ağ paneli" aria-controls="neural" aria-expanded="false">N-AĞ</button>
+    <button type="button" class="navbtn navbtn--text" id="langBtn" title="Dil / Language">TR</button>
+  </header>
+  <main id="content" tabindex="-1">
   <div id="views">
     <div class="viewwrap" id="wrap1">
       <div id="start">
@@ -257,26 +300,28 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
         </svg>
         <h1>Nöral <span>araştırma</span> motoru hazır</h1>
         <p>Üç kaynaktan canlı toplar, BM25 + kosinüs benzerliği + otorite ile skorlar, MMR ile çeşitlendirir. Her sonucun skor dökümünü kartta görürsün.</p>
-        <div id="bigsearch"><input id="bigq" placeholder="Ne araştırmak istiyorsun?" spellcheck="false" autocomplete="off"><button id="biggo">Ara</button></div>
+        <div id="bigsearch"><input id="bigq" placeholder="Ne araştırmak istiyorsun?" aria-label="Ne araştırmak istiyorsun?" spellcheck="false" autocomplete="off"><button type="button" id="biggo">Ara</button></div>
         <div class="chips"><span class="chip"><b>40+ kaynak</b> Wiki · GitHub · Stack · HN · npm</span><span class="chip"><b>Derin halka</b> sayfa-içi linkler</span><span class="chip"><b>MLP 12-48-28-1</b> nöral sıralayıcı</span></div>
         <div class="chips" id="recent"></div>
         <div id="shortcut-legend"><kbd>Ctrl</kbd>+<kbd>K</kbd> adres çubuğu · <kbd>Ctrl</kbd>+<kbd>T</kbd> sekme · <kbd>Ctrl</kbd>+<kbd>\</kbd> split · <kbd>Esc</kbd> kapat</div>
       </div>
-      <iframe id="f1" class="hidden" src="about:blank"></iframe>
+      <iframe id="f1" class="hidden" src="about:blank" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe>
     </div>
-    <div class="viewwrap hidden" id="wrap2"><iframe id="f2" src="about:blank"></iframe></div>
+    <div class="viewwrap hidden" id="wrap2"><iframe id="f2" src="about:blank" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe></div>
   </div>
   <div id="research"></div>
   <div id="agent">
+    <h1 id="agentTitle" class="sr-only">Ajan Sohbeti</h1>
     <div id="agentbar">
       <span class="modeseg" id="agmodes"><button data-m="arastirma" class="on">Araştırma</button><button data-m="osint">OSINT</button></span>
       <span class="pill">nemotron-3-super · agentic</span>
     </div>
-    <div id="amsgs"></div>
-    <div id="ainput"><input id="amsg" placeholder="Ajana sor — webde arar, sayfa okur, sekme açar" autocomplete="off" spellcheck="false"><button id="asend">Sor</button></div>
+    <div id="amsgs" role="log" aria-live="polite" aria-relevant="additions"></div>
+    <div id="ainput"><input id="amsg" placeholder="Ajana sor — webde arar, sayfa okur, sekme açar" aria-label="Ajana sor" autocomplete="off" spellcheck="false"><button type="button" id="asend">Sor</button></div>
   </div>
-  <aside id="neural" class="hidden" aria-hidden="true" inert>
-    <h3>NÖRAL <span>AĞ</span> · CANLI</h3>
+  </main>
+  <aside id="neural" class="hidden" aria-hidden="true" inert aria-labelledby="neuralTitle">
+    <h2 id="neuralTitle">NÖRAL <span>AĞ</span> · CANLI</h2>
     <div class="sub" id="netArch">mlp-12-48-28-1 · 2025 parametre · tanh,tanh → sigmoid</div>
     <div id="netsvg"></div>
     <div class="selrow"><div class="sel" id="netsel">Sonucun üstüne gel — aktivasyonları gör.</div><button type="button" id="unpinBtn" class="hidden">Sabitlemeyi kaldır</button></div>
@@ -289,7 +334,7 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
   <div id="gatecard">
     <h2 id="gatetitle">NIM anahtarı <span>gerekli</span></h2>
     <p>Ajan modu (araştırma + OSINT) NVIDIA NIM ile çalışır. Anahtarın klasör dışına, sadece sana özel alana kaydedilir.</p>
-    <input id="gatekey" type="password" placeholder="nvapi-..." autocomplete="off">
+    <input id="gatekey" type="password" placeholder="nvapi-..." aria-label="NVIDIA NIM API anahtarı" autocomplete="off">
     <button type="button" id="gatego">Kaydet ve başla</button><br>
     <button type="button" id="gateskip">şimdilik atla</button>
   </div>
@@ -324,23 +369,36 @@ function setView(v){S.view=v;
 function addTab(){S.tabs.forEach(x=>x.on=false);
   const t={id:S.seq++,url:"about:blank",title:T("tab_new"),on:true,hist:["about:blank"],hi:0};
   S.tabs.push(t);render();openUrl("about:blank",false);return t}
-function switchTab(t){S.tabs.forEach(x=>x.on=(x===t));render();openUrl(t.url,false)}
+function switchTab(t){
+  const hadFocus=$("tabs").contains(document.activeElement);
+  S.tabs.forEach(x=>x.on=(x===t));
+  render();openUrl(t.url,false);
+  if(hadFocus){
+    const idx=S.tabs.indexOf(t);
+    const btn=$("tabs").querySelectorAll(".tabbtn")[idx];
+    if(btn)btn.focus();
+  }
+}
 function render(){
   $("tabcount").textContent=S.tabs.length;
   const box=$("tabs");box.innerHTML="";
   S.tabs.forEach(t=>{const d=document.createElement("div");
-    d.className="tab"+(t.on?" on":"");d.title=t.url;
+    d.className="tab"+(t.on?" on":"");
     const h=host(t.url),ch=(t.url==="about:blank"?"✦":h[0].toUpperCase());
-    const btn=document.createElement("button");btn.type="button";btn.className="tabbtn";
+    const tabTitle=t.url==="about:blank"?T("tab_new"):t.title;
+    const btn=document.createElement("button");
+    btn.type="button";btn.className="tabbtn";btn.title=t.url;
     if(t.on)btn.setAttribute("aria-current","page");
-    btn.innerHTML='<span class="avatar" style="background:'+avColor(h)+'">'+esc(ch)+'</span><span class="tt"><span class="ttitle"></span><small></small></span>';
-    btn.querySelector(".ttitle").textContent=t.url==="about:blank"?T("tab_new"):t.title;
-    btn.querySelector(".tt small").textContent=t.url==="about:blank"?T("tab_new_sub"):t.url;
+    btn.innerHTML='<span class="avatar" aria-hidden="true" style="background:'+avColor(h)+'">'+esc(ch)+'</span><span class="tt"><span class="ttitle"></span><small></small></span>';
+    btn.querySelector(".ttitle").textContent=tabTitle;
+    btn.querySelector("small").textContent=t.url==="about:blank"?T("tab_new_sub"):t.url;
     btn.onclick=()=>switchTab(t);
     btn.ondblclick=e=>{e.stopPropagation();closeTab(t)};
     btn.onauxclick=e=>{if(e.button===1){e.preventDefault();closeTab(t)}};
-    const x=document.createElement("button");x.type="button";x.className="x";x.textContent="✕";
-    x.title=T("tab_close");x.setAttribute("aria-label",T("tab_close"));
+    const x=document.createElement("button");
+    x.type="button";x.className="x";x.textContent="✕";
+    const cl=T("close_tab").replace("{t}",tabTitle);
+    x.setAttribute("aria-label",cl);x.title=cl;
     x.onclick=e=>{e.stopPropagation();closeTab(t)};
     d.ondblclick=e=>{e.stopPropagation();closeTab(t)};
     d.onauxclick=e=>{if(e.button===1){e.preventDefault();closeTab(t)}};
@@ -350,10 +408,19 @@ function render(){
   const canB=!!(t&&t.hi>0), canF=!!(t&&t.hi<t.hist.length-1);
   b.style.opacity=canB?1:.35;f.style.opacity=canF?1:.35;
 }
-function closeTab(t){S.tabs=S.tabs.filter(x=>x!==t);
+function closeTab(t){
+  const idx=S.tabs.indexOf(t);
+  const hadFocus=$("tabs").contains(document.activeElement);
+  S.tabs=S.tabs.filter(x=>x!==t);
   if(!S.tabs.length)S.tabs.push({id:S.seq++,url:"about:blank",title:T("tab_new"),on:true,hist:["about:blank"],hi:0});
-  if(!curTab())S.tabs[S.tabs.length-1].on=true;
-  render();openUrl(curTabUrl(),false)}
+  if(!curTab())S.tabs[Math.min(Math.max(idx,0),S.tabs.length-1)].on=true;
+  render();openUrl(curTabUrl(),false);
+  if(hadFocus){
+    const btns=$("tabs").querySelectorAll(".tabbtn");
+    const target=btns[Math.min(Math.max(idx,0),btns.length-1)]||$("newtab");
+    if(target)target.focus();
+  }
+}
 function openUrl(url,push){
   if(push===undefined)push=true;
   let t=curTab();
@@ -410,6 +477,11 @@ function syncPinUI(){
     c.classList.toggle("pinned",on);
     c.setAttribute("aria-pressed",on?"true":"false");
   });
+  res.querySelectorAll("[data-p]").forEach(btn=>{
+    const on=PINNED!==null&&+btn.getAttribute("data-p")===PINNED;
+    btn.setAttribute("aria-pressed",on?"true":"false");
+    btn.classList.toggle("pinned",on);
+  });
   const ub=$("unpinBtn");
   if(ub){ub.textContent=T("net_unpin");ub.classList.toggle("hidden",PINNED===null);}
 }
@@ -441,7 +513,7 @@ window.__noralPush=function(rep){
     +"<span class='pill'>"+(rep.depth===1?T("m_deep"):T("m_fast"))+"</span>"
     +"<span class='pill'>"+(rep.cached?T("m_cached"):(rep.cost_usd>0?"~$"+rep.cost_usd:T("m_free")))+"</span>"
     +"<span class='pill'>model v"+rep.model.version+" · "+rep.model.clicks+" "+T("m_clicks")+"</span>"
-    +(rep.silent||[]).map(s=>"<span class='src' style='opacity:.4' title='"+T("card_nores")+"'>"+esc(s)+"</span>").join("")+"</div>"
+    +(rep.silent||[]).map(s=>"<span class='src silent' title='"+T("card_nores")+"'>"+esc(s)+"</span>").join("")+"</div>"
     +"<div id='pipe'><div class='step done'><b>"+T("p_collect")+"</b>"+rep.candidates+" "+T("m_candidates")+" · "+rep.sources.length+" "+T("m_sources")+"</div>"
     +"<div class='step done'><b>"+T("p_score")+"</b>"+T("p_score_sub")+"</div>"
     +"<div class='step done'><b>"+T("p_rank")+"</b>"+T("p_rank_sub")+"</div></div>";
@@ -457,13 +529,17 @@ window.__noralPush=function(rep){
     +"<span>"+esc(T("card_classic"))+" <b>"+r.detail.classic_norm+"</b></span>"
     +"<span>BM25 <b>"+r.detail.bm25+"</b></span><span>"+esc(T("card_cosine"))+" <b>"+r.detail.cosine+"</b></span>"
     +"<span>"+esc(T("card_auth"))+" <b>"+r.detail.authority+"</b></span>"+(r.detail.mmr_penalty<1?"<span>MMR <b>×"+r.detail.mmr_penalty+"</b></span>":"")
-     +"<span class='actions'><button type='button' class='copybtn' data-c='"+i+"'>"+T("card_copy")+"</button><button type='button' class='copybtn' data-b='"+i+"' title='"+esc(T("card_bookmark"))+"' aria-label='"+esc(T("card_bookmark"))+"'>★</button><button type='button' class='go' data-u=\""+esc(r.url)+"\" data-i='"+i+"'>"+T("card_open")+"</button></span></div>"
+     +"<span class='actions'><button type='button' class='copybtn pinbtn' data-p='"+i+"' aria-pressed='false' aria-label=\""+esc(T("card_pin_aria").replace("{t}",r.title))+"\">"+T("card_pin")+"</button><button type='button' class='copybtn' data-c='"+i+"'>"+T("card_copy")+"</button><button type='button' class='copybtn' data-b='"+i+"' title=\""+esc(T("card_bookmark"))+"\" aria-label=\""+esc(T("card_mark_aria").replace("{t}",r.title))+"\">★</button><button type='button' class='go' data-u=\""+esc(r.url)+"\" data-i='"+i+"'>"+T("card_open")+"</button></span></div>"
     +"</div></div></div>"}).join("");
   res.innerHTML=h;
   res.querySelectorAll("[data-u]").forEach(a=>a.onclick=e=>{e.preventDefault();e.stopPropagation();
     const card=a.closest(".card"), i=card?+card.getAttribute("data-i"):0, r=rep.results[i];
     if(r)sendClick(r,rep.results.slice(0,i));
     window.__noralOpen(a.getAttribute("data-u"))});
+  res.querySelectorAll("[data-p]").forEach(b=>b.onclick=e=>{e.stopPropagation();
+    const i=+b.getAttribute("data-p");
+    if(rep.results[i])togglePin(i);
+  });
   res.querySelectorAll("[data-b]").forEach(b=>b.onclick=e=>{e.stopPropagation();
     const r=rep.results[+b.getAttribute("data-b")];if(!r)return;
     const m=getMarks();if(!m.some(k=>k.u===r.url))m.unshift({t:r.title,u:r.url,s:r.source});
@@ -477,7 +553,7 @@ window.__noralPush=function(rep){
     if(LASTREP)window.__noralPush(LASTREP)});
   res.querySelectorAll(".card").forEach(c=>{const i=+c.getAttribute("data-i");const r=rep.results[i];
     c.onmouseenter=()=>{if(PINNED==null)drawNet(r)};
-    c.onfocus=()=>{if(PINNED==null)drawNet(r)};
+    c.addEventListener("focusin",()=>{if(PINNED==null)drawNet(r)});
     c.onclick=()=>togglePin(i);
     c.onkeydown=e=>{if(e.target===c&&(e.key==="Enter"||e.key===" ")){e.preventDefault();togglePin(i)}};
   });
@@ -538,10 +614,10 @@ window.__noralTest=function(d){
     +"<span class='pill'>"+esc(T("test_probe_pill"))+" "+(tr.passed||"?")+"/"+d.probes.length+"</span>"
     +"<button id='testBtn' onclick='window.__noralPush(LASTREP)'>"+T("test_back")+"</button></div>"
     +"<p style='color:var(--dim);font-size:13px;max-width:640px'>"+T("test_p1")+"</p>"
-    +"<table class='ptable'><tr><th>"+esc(T("th_probe"))+"</th><th>"+esc(T("th_inputs"))+"</th><th>"+esc(T("th_output"))+"</th><th>"+esc(T("th_expect"))+"</th><th></th></tr>"
+    +"<div class='ptable-wrap'><table class='ptable'><thead><tr><th scope='col'>"+esc(T("th_probe"))+"</th><th scope='col'>"+esc(T("th_inputs"))+"</th><th scope='col'>"+esc(T("th_output"))+"</th><th scope='col'>"+esc(T("th_expect"))+"</th><th scope='col'>"+esc(T("test_status"))+"</th></tr></thead><tbody>"
     +d.probes.map(p=>"<tr><td"+trAttr+"><b>"+esc(p.name)+"</b></td><td style='font-variant-numeric:tabular-nums'>["+p.feats.map(f=>f.toFixed(2)).join(", ")+"]</td>"
       +"<td><b>"+p.output.toFixed(3)+"</b></td><td"+trAttr+" style='color:var(--dim)'>"+esc(p.expect)+"</td>"
-      +"<td class='"+(p.pass?"pass":"fail")+"'>"+(p.pass?"PASS":"FAIL")+"</td></tr>").join("")+"</table>";
+      +"<td class='"+(p.pass?"pass":"fail")+"'>"+(p.pass?"PASS":"FAIL")+"</td></tr>").join("")+"</tbody></table></div>";
   res.innerHTML=h;
 };
 function syncNeuralA11y(){
@@ -683,6 +759,44 @@ $("home").onclick=goHome;
 $("newtab").onclick=()=>addTab();
 $("splitBtn").onclick=e=>{S.split=!S.split;e.currentTarget.classList.toggle("off",!S.split);
   $("wrap2").classList.toggle("hidden",!S.split);if(S.split)f2.src=f1.src};
+/* ---- kenar çubuğu / çekmece ---- */
+const narrowMQ=window.matchMedia("(max-width: 900px)");
+function syncSideState(){
+  const side=$("side"),btn=$("sideToggle");
+  if(!side||!btn)return;
+  if(narrowMQ.matches){
+    const open=document.body.classList.contains("side-open");
+    btn.setAttribute("aria-expanded",String(open));
+    side.setAttribute("aria-hidden",String(!open));
+    side.inert=!open;
+  }else{
+    document.body.classList.remove("side-open");
+    const open=!document.body.classList.contains("side-collapsed");
+    btn.setAttribute("aria-expanded",String(open));
+    side.setAttribute("aria-hidden",String(!open));
+    side.inert=!open;
+  }
+}
+function closeSideDrawer(returnFocus){
+  if(!document.body.classList.contains("side-open"))return;
+  document.body.classList.remove("side-open");
+  syncSideState();
+  if(returnFocus){try{$("sideToggle").focus()}catch(e){}}
+}
+$("sideToggle").onclick=()=>{
+  if(narrowMQ.matches){
+    document.body.classList.toggle("side-open");
+  }else{
+    document.body.classList.toggle("side-collapsed");
+  }
+  syncSideState();
+};
+$("sideBackdrop").onclick=()=>closeSideDrawer(true);
+if(narrowMQ.addEventListener)narrowMQ.addEventListener("change",()=>{
+  if(narrowMQ.matches)document.body.classList.remove("side-open");
+  syncSideState();
+});
+syncSideState();
 document.addEventListener("keydown",e=>{
   const g=$("gate");
   if(g&&!g.classList.contains("hidden")){
@@ -696,6 +810,7 @@ document.addEventListener("keydown",e=>{
     }
     return;
   }
+  if(e.key==="Escape"&&narrowMQ.matches&&document.body.classList.contains("side-open")){e.preventDefault();closeSideDrawer(true);return}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();addr.focus();addr.select()}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="l"){e.preventDefault();addr.focus();addr.select()}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="t"){e.preventDefault();addTab()}
@@ -714,8 +829,8 @@ document.querySelectorAll("#agmodes button").forEach(x=>x.classList.toggle("on",
 /* ---------- i18n (TR/EN, otomatik sistem dili) ---------- */
 const STR={
 tr:{doc_title:"Nöral Web",brand_name:"NÖRAL",brand_sub:"araştırma tarayıcısı",tabhead:"SEKMELER",newtab:"+ Yeni sekme",tab_new:"Yeni sekme",tab_new_sub:"yeni sekme",tab_close:"Kapat",marks:"YER İMLERİ",mark_empty:"henüz im yok — karttaki ★ ile ekle",mark_remove:"Yer imini sil",
-keysave:"Kaydet",keysvc_label:"API servisi",key_ph:"API anahtarı",key_check:"anahtarlar denetleniyor…",key_saving:"kaydediliyor…",key_on:"açık",key_off:"hepsi kapalı — anahtar gerekli",key_saved:"kaydedildi",
-t_back:"Geri",t_fwd:"İleri",t_rel:"Yenile",t_home:"Başlangıç",t_split:"Split view (Ctrl+\\)",t_deep:"Tarama derinliği",t_apx:"Apinex web indeksi",addr_ph:"URL veya araştırma sorgusu — Enter",
+keysave:"Kaydet",keysvc_label:"API sağlayıcı",keysvc_aria:"API sağlayıcı",key_ph:"API anahtarı",key_check:"anahtarlar denetleniyor…",key_saving:"kaydediliyor…",key_on:"açık",key_off:"hepsi kapalı — anahtar gerekli",key_saved:"kaydedildi",
+t_side:"Kenar çubuğunu aç/kapat",t_back:"Geri",t_fwd:"İleri",t_rel:"Yenile",t_home:"Başlangıç",t_split:"Split view (Ctrl+\\)",t_deep:"Tarama derinliği",t_apx:"Apinex web indeksi",addr_ph:"URL veya araştırma sorgusu — Enter",
 hizli:"Hızlı",derin:"Derin",apx2:"$Herzaman",apx1:"$Zayıfken",apx0:"$Kapalı",hst:"HASAT",
 hst_t:"Deneysel hasatçı: gizli gerçek-tarayıcıyla ekran verisi çeker (bot duvarlarını aşar)",agent:"AJAN",agent_t:"Agentic ajan (NIM)",net:"N-AĞ",net_t:"Nöral ağ paneli",
 start_h1:"Nöral <span>araştırma</span> motoru hazır",
@@ -742,10 +857,12 @@ gate_ph:"nvapi-...",gate_go:"Kaydet ve başla",gate_skip:"şimdilik atla",
 neural_h:"NÖRAL <span>AĞ</span> · CANLI",neural_leg:"<i style=\"background:#8b5cf6\"></i>pozitif ağırlık &nbsp;<i style=\"background:#22d3ee\"></i>negatif ağırlık<br>parlaklık = aktivasyon · kalınlık = |ağırlık| · bu bir LLM değil, sıralayıcı MLP",
 neural_sel:"Sonucun üstüne gel — aktivasyonları gör.",net_unpin:"Sabitlemeyi kaldır",net_params:"parametre",net_score:"nöral skor",
 featn:["BM25","Kosinüs","Otorite","Başlık","Kısalık","Snip","Sayfa","Derin","Tam","Soyad","Tümü","Nick"],
-copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi"},
+copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi",
+close_tab:"{t} sekmesini kapat",remove_mark:"{t} yer imini kaldır",
+card_pin:"Sabitle",card_pin_aria:"Sabitle: {t} nöral görünümü",card_mark_aria:"{t} yer imlerine ekle",ag_title:"Ajan Sohbeti",test_status:"Durum"},
 en:{doc_title:"Noral Web",brand_name:"NORAL",brand_sub:"research browser",tabhead:"TABS",newtab:"+ New tab",tab_new:"New tab",tab_new_sub:"new tab",tab_close:"Close",marks:"BOOKMARKS",mark_empty:"no bookmarks yet — add with ★ on cards",mark_remove:"Remove bookmark",
-keysave:"Save",keysvc_label:"API service",key_ph:"API key",key_check:"checking keys…",key_saving:"saving…",key_on:"on",key_off:"all off — key required",key_saved:"saved",
-t_back:"Back",t_fwd:"Forward",t_rel:"Reload",t_home:"Home",t_split:"Split view (Ctrl+\\)",t_deep:"Crawl depth",t_apx:"Apinex web index",addr_ph:"URL or research query — Enter",
+keysave:"Save",keysvc_label:"API provider",keysvc_aria:"API provider",key_ph:"API key",key_check:"checking keys…",key_saving:"saving…",key_on:"on",key_off:"all off — key required",key_saved:"saved",
+t_side:"Toggle sidebar",t_back:"Back",t_fwd:"Forward",t_rel:"Reload",t_home:"Home",t_split:"Split view (Ctrl+\\)",t_deep:"Crawl depth",t_apx:"Apinex web index",addr_ph:"URL or research query — Enter",
 hizli:"Fast",derin:"Deep",apx2:"$Always",apx1:"$IfWeak",apx0:"$Off",hst:"HARVEST",
 hst_t:"Experimental harvester: pulls rendered data with a hidden real browser (beats bot walls)",agent:"AGENT",agent_t:"Agentic agent (NIM)",net:"N-NET",net_t:"Neural net panel",
 start_h1:"Neural <span>research</span> engine ready",
@@ -772,7 +889,9 @@ gate_ph:"nvapi-...",gate_go:"Save and start",gate_skip:"skip for now",
 neural_h:"NEURAL <span>NET</span> · LIVE",neural_leg:"<i style=\"background:#8b5cf6\"></i>positive weight &nbsp;<i style=\"background:#22d3ee\"></i>negative weight<br>brightness = activation · width = |weight| · not an LLM, a ranking MLP",
 neural_sel:"Hover a result — see activations.",net_unpin:"Unpin",net_params:"parameters",net_score:"neural score",
 featn:["BM25","Cosine","Authority","Title","Length","Snip","Page","Deep","Exact","Surname","All","Nick"],
-copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed"}};
+copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed",
+close_tab:"Close {t} tab",remove_mark:"Remove {t} bookmark",
+card_pin:"Pin",card_pin_aria:"Pin {t} neural view",card_mark_aria:"Bookmark {t}",ag_title:"Agent Chat",test_status:"Status"}};
 let LANG="tr";
 try{const l=localStorage.getItem("noral_lang");
   if(l==="tr"||l==="en")LANG=l;
@@ -786,13 +905,22 @@ function renderMarks(){const box=$("marks");if(!box)return;box.innerHTML="";
   const m=getMarks();
   if(!m.length){const d=document.createElement("div");d.className="markempty";d.textContent=T("mark_empty");box.appendChild(d);return}
   m.forEach((k,i)=>{const d=document.createElement("div");d.className="mark";
-    const btn=document.createElement("button");btn.type="button";btn.className="markbtn";btn.title=k.u;
-    const s=document.createElement("span");s.textContent=k.t||k.u;btn.appendChild(s);
+    const label=k.t||k.u;
+    const btn=document.createElement("button");btn.type="button";btn.className="markbtn";btn.title=k.u;btn.textContent=label;
     btn.onclick=()=>window.__noralOpen(k.u);
     const x=document.createElement("button");x.type="button";x.className="x";x.textContent="✕";
-    x.title=T("mark_remove");x.setAttribute("aria-label",T("mark_remove"));
-    x.onclick=e=>{e.stopPropagation();const a=getMarks();a.splice(i,1);setMarks(a);renderMarks();
-      try{$("stxt").textContent=T("unmarked")}catch(_){}};
+    const rl=T("remove_mark").replace("{t}",label);
+    x.setAttribute("aria-label",rl);x.title=rl;
+    x.onclick=e=>{e.stopPropagation();
+      const hadFocus=$("marks").contains(document.activeElement);
+      const a=getMarks();a.splice(i,1);setMarks(a);renderMarks();
+      try{$("stxt").textContent=T("unmarked")}catch(_){}
+      if(hadFocus){
+        const btns=$("marks").querySelectorAll(".markbtn");
+        const target=btns[Math.min(i,btns.length-1)]||$("newtab");
+        if(target)target.focus();
+      }
+    };
     d.appendChild(btn);d.appendChild(x);box.appendChild(d)});}
 function getRecent(){try{return JSON.parse(localStorage.getItem("noral_recent")||"[]")}catch(e){return[]}}
 function pushRecent(q){q=String(q||"").trim();if(!q)return;
@@ -804,6 +932,8 @@ function renderRecent(){const box=$("recent");if(!box)return;box.innerHTML="";
 function applyLang(){
   document.documentElement.lang=LANG;
   document.title=T("doc_title");
+  $("skip").textContent=LANG==="tr"?"Ana içeriğe atla":"Skip to main content";
+  const at=$("agentTitle");if(at)at.textContent=T("ag_title");
   $("langBtn").textContent=LANG==="tr"?"TR":"EN";
   $("brand").querySelector("b").textContent=T("brand_name");
   $("brand").querySelector("small").textContent=T("brand_sub");
@@ -811,28 +941,31 @@ function applyLang(){
   $("markhead").textContent=T("marks");
   $("newtab").textContent=T("newtab");
   $("keysave").textContent=T("keysave");
-  $("keysvc").setAttribute("aria-label",T("keysvc_label"));
+  $("keysvc").setAttribute("aria-label",T("keysvc_aria"));
   $("bravekey").placeholder=T("key_ph");
+  $("bravekey").setAttribute("aria-label",T("key_ph"));
+  $("sideToggle").title=T("t_side");$("sideToggle").setAttribute("aria-label",T("t_side"));
   $("back").title=T("t_back");$("back").setAttribute("aria-label",T("t_back"));
   $("fwd").title=T("t_fwd");$("fwd").setAttribute("aria-label",T("t_fwd"));
   $("rel").title=T("t_rel");$("rel").setAttribute("aria-label",T("t_rel"));
   $("home").title=T("t_home");$("home").setAttribute("aria-label",T("t_home"));
   $("splitBtn").title=T("t_split");$("splitBtn").setAttribute("aria-label",T("t_split"));
-  $("deepSeg").title=T("t_deep");$("apxSeg").title=T("t_apx");$("hstBtn").title=T("hst_t");$("agentBtn").title=T("agent_t");$("netBtn").title=T("net_t");
-  $("addr").placeholder=T("addr_ph");
+  $("deepSeg").title=T("t_deep");$("apxSeg").title=T("t_apx");
+  $("hstBtn").title=T("hst_t");$("agentBtn").title=T("agent_t");$("netBtn").title=T("net_t");
+  $("addr").placeholder=T("addr_ph");$("addr").setAttribute("aria-label",T("addr_ph"));
   const ds=document.querySelectorAll("#deepSeg button");if(ds[0])ds[0].textContent=T("hizli");if(ds[1])ds[1].textContent=T("derin");
   const as2=document.querySelectorAll("#apxSeg button");if(as2[0])as2[0].textContent=T("apx2");if(as2[1])as2[1].textContent=T("apx1");if(as2[2])as2[2].textContent=T("apx0");
   $("hstBtn").textContent=T("hst");$("agentBtn").textContent=T("agent");$("netBtn").textContent=T("net");
   $("start").querySelector("h1").innerHTML=T("start_h1");
   $("start").querySelector("p").textContent=T("start_p");
-  $("bigq").placeholder=T("big_ph");$("biggo").textContent=T("big_go");
+  $("bigq").placeholder=T("big_ph");$("bigq").setAttribute("aria-label",T("big_ph"));$("biggo").textContent=T("big_go");
   const chips=document.querySelectorAll("#start .chips:not(#recent) span");
   if(chips[0])chips[0].innerHTML=T("chip1");if(chips[1])chips[1].innerHTML=T("chip2");if(chips[2])chips[2].innerHTML=T("chip3");
   const sl=$("shortcut-legend");if(sl)sl.innerHTML=T("start_keys");
   $("hint").innerHTML=T("hint");
   const am=document.querySelectorAll("#agmodes button");if(am[0])am[0].textContent=T("ag_ar");if(am[1])am[1].textContent=T("ag_os");
-  $("amsg").placeholder=T("ag_ph");$("asend").textContent=T("ag_send");
-  const nh=document.querySelector("#neural h3");if(nh)nh.innerHTML=T("neural_h");
+  $("amsg").placeholder=T("ag_ph");$("amsg").setAttribute("aria-label",T("ag_ph"));$("asend").textContent=T("ag_send");
+  const nh=$("neuralTitle");if(nh)nh.innerHTML=T("neural_h");
   const nl=document.querySelector("#neural .legend");if(nl)nl.innerHTML=T("neural_leg");
   const nsel=$("netsel");if(nsel&&!nsel.dataset.live)nsel.textContent=T("neural_sel");
   const ub=$("unpinBtn");if(ub)ub.textContent=T("net_unpin");
@@ -841,7 +974,7 @@ function applyLang(){
   renderNetArch();
   const gh=document.querySelector("#gatecard h2");if(gh)gh.innerHTML=T("gate_h");
   const gp=document.querySelector("#gatecard p");if(gp)gp.textContent=T("gate_p");
-  $("gatekey").placeholder=T("gate_ph");$("gatego").textContent=T("gate_go");$("gateskip").textContent=T("gate_skip");
+  $("gatekey").placeholder=T("gate_ph");$("gatekey").setAttribute("aria-label",T("gate_ph"));$("gatego").textContent=T("gate_go");$("gateskip").textContent=T("gate_skip");
   render();renderMarks();renderRecent();
   const prevPinned=PINNED;
   if(window.__inTest&&window.__lastTest)window.__noralTest(window.__lastTest);
