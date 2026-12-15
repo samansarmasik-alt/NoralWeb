@@ -332,7 +332,13 @@ fn strip_tags(s: &str) -> String {
                 in_tag = false;
                 o.push(' ');
             }
-            _ if !in_tag => o.push(ch),
+            _ if !in_tag => {
+                if ch.is_whitespace() {
+                    o.push(' ');
+                } else if !ch.is_control() {
+                    o.push(ch);
+                }
+            }
             _ => {}
         }
     }
@@ -8614,6 +8620,20 @@ mod tests {
         let mut s = Vec::new();
         src_mwmbl("rust", &mut o, &mut s);
         assert!(!o.is_empty(), "Mwmbl sonuç dönmedi");
+    }
+
+    #[test]
+    fn strip_tags_kontrol_temizler() {
+        let html = "<p>Merhaba\x1b[31m Dünya\x07</p>\n\t<div>ğüşıöçĞÜŞİÖÇ\u{009B}0m\x00!</div>";
+        let temiz = strip_tags(html);
+        assert!(!temiz.contains('\x1b'));
+        assert!(!temiz.contains('\x07'));
+        assert!(!temiz.contains('\u{009B}'));
+        assert!(!temiz.contains('\x00'));
+        assert!(temiz.contains("Merhaba"));
+        assert!(temiz.contains("Dünya"));
+        assert!(temiz.contains("ğüşıöçĞÜŞİÖÇ"));
+        assert!(temiz.contains('!'));
     }
 }
 
