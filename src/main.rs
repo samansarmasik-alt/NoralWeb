@@ -3,9 +3,11 @@
 mod fetch;
 mod neural;
 mod nim;
+mod origin;
 mod research;
 
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -60,7 +62,7 @@ struct HistMsg {
 }
 
 /// Servis anahtar dosyası. NIM dış depodadır (%APPDATA%/NoralWeb).
-fn key_path(service: &str) -> std::path::PathBuf {
+fn key_path(service: &str) -> Option<std::path::PathBuf> {
     if service == "nim" {
         return nim::nim_key_path();
     }
@@ -73,29 +75,63 @@ fn key_path(service: &str) -> std::path::PathBuf {
         _ => "brave-key.txt",
     };
     // Önce exe yanı, yoksa %APPDATA%/NoralWeb (OneDrive senkron derdine çare).
-    let exe_yani = std::env::current_exe()
+    if let Some(exe_yani) = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| std::env::temp_dir())
-        .join(file);
-    if exe_yani.exists() {
-        exe_yani
-    } else {
-        nim::appdata_dir().join(file)
+        .and_then(|p| p.parent().map(|d| d.join(file)))
+    {
+        if exe_yani.exists() {
+            return Some(exe_yani);
+        }
     }
+    nim::appdata_dir().map(|d| d.join(file))
 }
 
 fn has_key(service: &str) -> bool {
-    key_path(service).exists()
-        && std::fs::read_to_string(key_path(service))
-            .map(|k| !k.trim().is_empty())
-            .unwrap_or(false)
+    let Some(path) = key_path(service) else {
+        return false;
+    };
+    std::fs::read_to_string(path)
+        .map(|k| !k.trim().is_empty())
+        .unwrap_or(false)
 }
 
-/// Sekme URL izni: yalnızca http/https/about:blank açılır (javascript:/data:/vbscript: engelli).
+fn has_non_empty_host(rest: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return false;
+    }
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    if host_port.is_empty() {
+        return false;
+    }
+    if host_port.starts_with('[') {
+        matches!(host_port.find(']'), Some(end) if end > 1)
+    } else {
+        let host = host_port.split(':').next().unwrap_or("");
+        !host.is_empty()
+    }
+}
+
+/// Sekme URL izni: yalnızca http/https (boş olmayan host ile) veya tam `about:blank` açılır.
+/// Kontrol karakterleri, iç boşluklar ve Unicode satır ayırıcıları engellenir.
 fn url_izinli(u: &str) -> bool {
-    let l = u.trim().to_lowercase();
+    let s = u.trim();
+    if s.is_empty() || s.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let l = s.to_ascii_lowercase();
     l.starts_with("http://") || l.starts_with("https://") || l == "about:blank"
+}
+
+/// Ana WebView yalnızca kabuk kökenindeyken JS çalıştırır.
+fn eval_if_shell(webview: &wry::WebView, js: &str) {
+    if webview
+        .url()
+        .map(|u| origin::is_shell_origin(&u))
+        .unwrap_or(false)
+    {
+        let _ = webview.evaluate_script(js);
+    }
 }
 
 #[derive(Debug)]
@@ -524,8 +560,9 @@ fn run_agent(
                             if let Some(u) = it.as_str() {
                                 // Yalnızca http/https/about:blank açılır, gerisi elenir.
                                 if url_izinli(u) {
-                                    let _ = proxy.send_event(UserEvent::OpenTab(u.to_string()));
-                                    opened.push(u.to_string());
+                                    let trimmed = u.trim().to_string();
+                                    let _ = proxy.send_event(UserEvent::OpenTab(trimmed.clone()));
+                                    opened.push(trimmed);
                                 }
                             }
                         }
@@ -538,7 +575,7 @@ fn run_agent(
                         serde_json::json!({"error": "deneysel hasat kapalı — ayarlardan aç"}).to_string()
                     } else {
                         let u = tc.args.get("url").and_then(|x| x.as_str()).unwrap_or("");
-                        if !(u.starts_with("http://") || u.starts_with("https://")) {
+                        if fetch::validate_public_url(u).is_err() {
                             serde_json::json!({"error": "geçersiz url"}).to_string()
                         } else {
                             let id = NEXT_HARVEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -577,8 +614,9 @@ fn run_agent(
                 "open_tab" => {
                     let u = tc.args.get("url").and_then(|x| x.as_str()).unwrap_or("");
                     if url_izinli(u) {
-                        let _ = proxy.send_event(UserEvent::OpenTab(u.to_string()));
-                        serde_json::json!({"opened": u}).to_string()
+                        let trimmed = u.trim().to_string();
+                        let _ = proxy.send_event(UserEvent::OpenTab(trimmed.clone()));
+                        serde_json::json!({"opened": trimmed}).to_string()
                     } else {
                         serde_json::json!({"error": "geçersiz url"}).to_string()
                     }
@@ -673,9 +711,28 @@ fn main() {
     let proxy_loop = proxy.clone();
 
     let webview = WebViewBuilder::new()
-        .with_html(SHELL_HTML)
+        .with_custom_protocol(origin::SHELL_SCHEME.into(), |_webview_id, req| {
+            let path = req.uri().path();
+            if path == "/" || path.is_empty() || path == "/index.html" {
+                wry::http::Response::builder()
+                    .status(wry::http::StatusCode::OK)
+                    .header(wry::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+                    .body(Cow::Borrowed(SHELL_HTML.as_bytes()))
+                    .unwrap()
+            } else {
+                wry::http::Response::builder()
+                    .status(wry::http::StatusCode::NOT_FOUND)
+                    .body(Cow::Borrowed(b"".as_slice()))
+                    .unwrap()
+            }
+        })
+        .with_url(origin::SHELL_URL)
+        .with_navigation_handler(|url| origin::is_shell_origin(&url))
         .with_devtools(cfg!(debug_assertions))
         .with_ipc_handler(move |req: wry::http::Request<String>| {
+            if !origin::is_shell_origin(&req.uri().to_string()) {
+                return;
+            }
             let r: IpcReq = match serde_json::from_str(req.body()) {
                 Ok(p) => p,
                 Err(_) => return,
@@ -713,10 +770,9 @@ fn main() {
                         && !key.is_empty()
                         && key.len() < 300
                     {
-                        if service == "nim" {
-                            let _ = std::fs::create_dir_all(nim::appdata_dir());
+                        if let Some(path) = key_path(&service) {
+                            ok = nim::write_key_file(&path, &key).is_ok();
                         }
-                        ok = std::fs::write(key_path(&service), &key).is_ok();
                     }
                     let payload = serde_json::json!({
                         "saved": ok,
@@ -923,11 +979,12 @@ fn main() {
                     merge(h_m, n_m, "Mojeek-H", "harvest-mojeek");
                     let was_cached = false;
                     let offline = cands.is_empty();
-                    let cands = if offline {
+                    let mut cands = if offline {
                         research::mock_candidates(&query)
                     } else {
                         cands
                     };
+                    cands.retain(|c| url_izinli(&c.url));
                     let mut srcs = sources;
                     if offline {
                         srcs = vec!["çevrimdışı-yedek".to_string()];
@@ -984,38 +1041,41 @@ fn main() {
             } => *control_flow = ControlFlow::Exit,
             Event::UserEvent(UserEvent::ResearchResult(json)) => {
                 let js = format!("window.__noralPush({})", json);
-                let _ = webview.evaluate_script(&js);
+                eval_if_shell(&webview, &js);
             }
             Event::UserEvent(UserEvent::TestResult(json)) => {
                 let js = format!("window.__noralTest({})", json);
-                let _ = webview.evaluate_script(&js);
+                eval_if_shell(&webview, &js);
             }
             Event::UserEvent(UserEvent::KeyStatus(json)) => {
                 let js = format!("window.__noralKeys({})", json);
-                let _ = webview.evaluate_script(&js);
+                eval_if_shell(&webview, &js);
             }
             Event::UserEvent(UserEvent::AgentProgress(json)) => {
                 let js = format!("window.__noralAgentProgress({})", json);
-                let _ = webview.evaluate_script(&js);
+                eval_if_shell(&webview, &js);
             }
             Event::UserEvent(UserEvent::AgentResult(json)) => {
                 let js = format!("window.__noralAgentResult({})", json);
-                let _ = webview.evaluate_script(&js);
+                eval_if_shell(&webview, &js);
             }
             Event::UserEvent(UserEvent::OpenTab(url)) => {
                 // Son kapı: güvensiz şema açılmaz, durum satırında uyarılır.
-                if !url_izinli(&url) {
-                    let _ = webview.evaluate_script(
+                let Some(js) = open_tab_script(&url) else {
+                    eval_if_shell(
+                        &webview,
                         "document.getElementById('stxt').textContent='engellendi: güvensiz şema'",
                     );
                     return;
-                }
-                let esc = url.replace('\\', "\\\\").replace('"', "\\\"");
-                let js = format!("window.__noralOpen(\"{}\")", esc);
-                let _ = webview.evaluate_script(&js);
+                };
+                eval_if_shell(&webview, &js);
             }
             // Deneysel hasatçı: gizli pencerede gerçek tarayıcıyla aç.
             Event::UserEvent(UserEvent::HarvestReq { id, url, tx }) => {
+                if fetch::validate_public_url(&url).is_err() {
+                    let _ = tx.send("{\"error\":\"geçersiz url\"}".to_string());
+                    return;
+                }
                 if harvest_slots.len() >= 3 {
                     let _ = tx.send("{\"error\":\"hasat yoğunluğu\"}".to_string());
                     return;
@@ -1041,6 +1101,7 @@ fn main() {
                 };
                 let view = match WebViewBuilder::new()
                     .with_url(&url)
+                    .with_navigation_handler(|nav_url| fetch::validate_public_url(&nav_url).is_ok())
                     .with_initialization_script(&init)
                     .with_ipc_handler(move |req: wry::http::Request<String>| {
                         let body = req.body().clone();
@@ -1156,5 +1217,60 @@ mod harvest_tests {
         assert_eq!(y[0].1, "https://ornek.com/1");
         // Çerez aşısı sabiti CONSENT içerir.
         assert!(GOOGLE_INIT.contains("CONSENT"));
+    }
+
+    #[test]
+    fn url_izinli_validates_schemes_hosts_and_control_chars() {
+        assert!(url_izinli("http://example.com"));
+        assert!(url_izinli("https://example.com/path?a=1&b=2#top"));
+        assert!(url_izinli("  HTTPS://EXAMPLE.COM:443/ok  "));
+        assert!(url_izinli("https://[::1]/test"));
+        assert!(url_izinli("about:blank"));
+        assert!(url_izinli("  about:blank  "));
+
+        for bad in [
+            "",
+            "   ",
+            "ABOUT:BLANK",
+            "about:blank#x",
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "file:///etc/passwd",
+            "FILE:///C:/Windows/win.ini",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "http://",
+            "https://",
+            "http:///only-path",
+            "https://?q=1",
+            "http://:80/x",
+            "http://user@/x",
+            "https://example.com/\nalert(1)",
+            "https://example.com/\r\nalert(1)",
+            "https://example.com/\tfoo",
+            "https://example.com/\0foo",
+            "https://example.com/with space",
+            "https://example.com/\u{2028}alert(1)",
+            "https://example.com/\u{2029}alert(1)",
+            "https://example.com\n",
+            "https://example.com/ & calc.exe",
+        ] {
+            assert!(!url_izinli(bad), "expected rejection for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn open_tab_script_serializes_with_serde_json() {
+        assert_eq!(
+            open_tab_script("  https://example.com/path?q=\"1\"&x=\\2  "),
+            Some("window.__noralOpen(\"https://example.com/path?q=\\\"1\\\"&x=\\\\2\")".to_string())
+        );
+        assert_eq!(
+            open_tab_script("about:blank"),
+            Some("window.__noralOpen(\"about:blank\")".to_string())
+        );
+        assert_eq!(open_tab_script("javascript:alert(1)"), None);
+        assert_eq!(open_tab_script("https://example.com/\");alert(1);//\n"), None);
+        assert_eq!(open_tab_script("https://example.com/\u{2028}alert(1)"), None);
     }
 }
