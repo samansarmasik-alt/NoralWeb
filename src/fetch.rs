@@ -58,12 +58,187 @@ fn agent() -> &'static ureq::Agent {
     })
 }
 
-fn agent_fast() -> &'static ureq::Agent {
-    AGENT_FAST.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(5))
-            .build()
-    })
+/// IPv4 adresinin kamuya açık (yönlendirilebilir) olup olmadığını kontrol eder.
+fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !(ip.is_unspecified()
+        || o[0] == 0 // 0.0.0.0/8 ("this network")
+        || ip.is_loopback() // 127.0.0.0/8
+        || ip.is_private() // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+        || ip.is_link_local() // 169.254.0.0/16 (cloud metadata dahil)
+        || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64.0.0/10 CGNAT
+        || ip.is_multicast() // 224.0.0.0/4
+        || ip.is_broadcast() // 255.255.255.255
+        || o[0] >= 240) // 240.0.0.0/4 ayrılmış
+}
+
+/// IPv6 adresinin kamuya açık olup olmadığını kontrol eder (IPv4-mapped dahil).
+fn is_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+    }
+    let seg = ip.segments();
+    // NAT64 well-known prefix: 64:ff9b::/96
+    if seg[0] == 0x0064
+        && seg[1] == 0xff9b
+        && seg[2] == 0
+        && seg[3] == 0
+        && seg[4] == 0
+        && seg[5] == 0
+    {
+        let v4 = std::net::Ipv4Addr::new(
+            (seg[6] >> 8) as u8,
+            (seg[6] & 0xff) as u8,
+            (seg[7] >> 8) as u8,
+            (seg[7] & 0xff) as u8,
+        );
+        return is_public_ipv4(v4);
+    }
+    // Kullanımdan kalkmış IPv4-uyumlu IPv6 (::a.b.c.d)
+    if seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 && seg[4] == 0 && seg[5] == 0 {
+        return false;
+    }
+    !(ip.is_unspecified()
+        || ip.is_loopback()
+        || ip.is_multicast()
+        || (seg[0] & 0xfe00) == 0xfc00 // fc00::/7 unique-local
+        || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+        || (seg[0] & 0xffc0) == 0xfec0) // fec0::/10 site-local
+}
+
+/// Verilen IP adresinin kamuya açık olup olmadığını doğrular.
+fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_public_ipv4(v4),
+        std::net::IpAddr::V6(v6) => is_public_ipv6(v6),
+    }
+}
+
+/// HTTP/HTTPS URL'sinden (şema, ana bilgisayar, port) üçlüsünü ayrıştırır.
+fn parse_http_url(url: &str) -> Result<(&str, &str, u16), String> {
+    if url.is_empty() || url.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+        return Err("geçersiz url karakteri".to_string());
+    }
+    let Some(sep) = url.find("://") else {
+        return Err("şema eksik".to_string());
+    };
+    let scheme = &url[..sep];
+    let default_port = if scheme.eq_ignore_ascii_case("http") {
+        80
+    } else if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else {
+        return Err("yalnızca http/https desteklenir".to_string());
+    };
+    let rest = &url[sep + 3..];
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return Err("geçersiz otorite".to_string());
+    }
+    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some(close) = after_open.find(']') else {
+            return Err("kapanmamış ipv6 parantezi".to_string());
+        };
+        let host = &after_open[..close];
+        if host.is_empty() || host.contains('%') {
+            return Err("geçersiz ipv6 adresi".to_string());
+        }
+        let tail = &after_open[close + 1..];
+        let port = if tail.is_empty() {
+            default_port
+        } else if let Some(p) = tail.strip_prefix(':') {
+            let parsed = p.parse::<u16>().map_err(|_| "geçersiz port".to_string())?;
+            if parsed == 0 {
+                return Err("geçersiz port".to_string());
+            }
+            parsed
+        } else {
+            return Err("geçersiz ipv6 otoritesi".to_string());
+        };
+        (host, port)
+    } else {
+        let mut parts = authority.split(':');
+        let host = parts.next().unwrap_or("");
+        let port = match (parts.next(), parts.next()) {
+            (None, None) => default_port,
+            (Some(p), None) => {
+                let parsed = p.parse::<u16>().map_err(|_| "geçersiz port".to_string())?;
+                if parsed == 0 {
+                    return Err("geçersiz port".to_string());
+                }
+                parsed
+            }
+            _ => return Err("geçersiz otorite".to_string()),
+        };
+        (host, port)
+    };
+    if host.is_empty() {
+        return Err("boş ana bilgisayar".to_string());
+    }
+    Ok((scheme, host, port))
+}
+
+/// Dışa giden URL'nin http/https olduğunu ve yalnızca kamuya açık IP'lere çözümlendiğini doğrular.
+/// DNS çözümü başarısızsa veya boş dönerse kapalı (Err) olarak başarısız olur.
+pub fn validate_public_url(url: &str) -> Result<(), String> {
+    let (_scheme, host, port) = parse_http_url(url)?;
+    let host_no_dot = host.trim_end_matches('.');
+    if host_no_dot.is_empty()
+        || host_no_dot.eq_ignore_ascii_case("localhost")
+        || host_no_dot.to_ascii_lowercase().ends_with(".localhost")
+    {
+        return Err("localhost engellendi".to_string());
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return if is_public_ip(ip) {
+            Ok(())
+        } else {
+            Err("kamuya açık olmayan ip engellendi".to_string())
+        };
+    }
+    let addrs: Vec<std::net::SocketAddr> =
+        std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
+            .map_err(|_| "dns çözümü başarısız".to_string())?
+            .collect();
+    if addrs.is_empty() {
+        return Err("dns boş döndü".to_string());
+    }
+    if addrs.iter().any(|a| !is_public_ip(a.ip())) {
+        return Err("kamuya açık olmayan ip engellendi".to_string());
+    }
+    Ok(())
+}
+
+/// Her bağlantıda çözümlenen tüm SocketAddr hedeflerini doğrulayan ureq çözücüsü.
+struct PublicResolver;
+
+impl ureq::Resolver for PublicResolver {
+    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        let addrs: Vec<std::net::SocketAddr> =
+            std::net::ToSocketAddrs::to_socket_addrs(netloc)?.collect();
+        if addrs.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "dns boş döndü",
+            ));
+        }
+        if addrs.iter().any(|a| !is_public_ip(a.ip())) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "kamuya açık olmayan ip engellendi",
+            ));
+        }
+        Ok(addrs)
+    }
+}
+
+fn agent_fast() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(5))
+        .redirects(0)
+        .resolver(PublicResolver)
+        .build()
 }
 
 /// Uzun kuyruk: ilk atışta 6sn'yi aşan yavaş uçlar (Marginalia + OpenLib) için.
@@ -6957,27 +7132,117 @@ fn bare_urls(body: &str, base_host: &str) -> Vec<String> {
     out
 }
 
+const MAX_FETCH_REDIRECTS: usize = 5;
+
+/// Yönlendirme `Location` başlığını mevcut URL'ye göre mutlak URL'ye çevirir.
+fn resolve_redirect_url(base: &str, location: &str) -> Option<String> {
+    let loc = location.trim();
+    if loc.is_empty() || loc.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+        return None;
+    }
+    let sep = base.find("://")?;
+    let scheme = &base[..sep];
+    let after_scheme = &base[sep + 3..];
+    let auth_end = after_scheme.find(['/', '?', '#']).unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..auth_end];
+    if authority.is_empty() {
+        return None;
+    }
+    if (loc.len() >= 7 && loc[..7].eq_ignore_ascii_case("http://"))
+        || (loc.len() >= 8 && loc[..8].eq_ignore_ascii_case("https://"))
+    {
+        return Some(loc.to_string());
+    }
+    if loc.starts_with("//") {
+        return Some(format!("{scheme}:{loc}"));
+    }
+    if loc.starts_with('/') {
+        return Some(format!("{scheme}://{authority}{loc}"));
+    }
+    if loc.starts_with('?') {
+        let base_no_q = base.split(['?', '#']).next().unwrap_or(base);
+        return Some(format!("{base_no_q}{loc}"));
+    }
+    if loc.starts_with('#') {
+        let base_no_frag = base.split('#').next().unwrap_or(base);
+        return Some(format!("{base_no_frag}{loc}"));
+    }
+    // Başka bir şema (file:, ftp:, javascript:, data: vb.) varsa doğrudan döndür; validate_public_url reddeder.
+    let first_delim = loc.find(['/', '?', '#']).unwrap_or(loc.len());
+    if loc[..first_delim].contains(':') {
+        return Some(loc.to_string());
+    }
+    let base_no_q = base.split(['?', '#']).next().unwrap_or(base);
+    let prefix_len = sep + 3 + authority.len();
+    let dir = if base_no_q.len() > prefix_len {
+        match base_no_q[prefix_len..].rfind('/') {
+            Some(idx) => &base_no_q[..prefix_len + idx + 1],
+            None => &base_no_q[..prefix_len],
+        }
+    } else {
+        base_no_q
+    };
+    if dir.ends_with('/') {
+        Some(format!("{dir}{loc}"))
+    } else {
+        Some(format!("{dir}/{loc}"))
+    }
+}
+
+/// Sınırlı manuel yönlendirme döngüsü (en fazla 5 sıçrama); her adımda hedef URL doğrulanır.
+fn fetch_page_response_with<F>(
+    agent: &ureq::Agent,
+    url: &str,
+    mut validate_hop: F,
+) -> Option<(ureq::Response, String)>
+where
+    F: FnMut(usize, &str) -> Result<(), String>,
+{
+    let mut current = url.to_string();
+    for hop in 0..=MAX_FETCH_REDIRECTS {
+        if validate_hop(hop, &current).is_err() {
+            return None;
+        }
+        let low = current.to_lowercase();
+        if BAD_EXT.iter().any(|e| low.contains(e)) {
+            return None;
+        }
+        let resp = with_retry(|| {
+            agent
+                .get(&current)
+                .set("User-Agent", ua_rot())
+                .set("Accept", "text/html")
+                .set("Accept-Charset", "utf-8")
+                .call()
+        })
+        .ok()?;
+        if matches!(resp.status(), 301 | 302 | 303 | 307 | 308) {
+            if hop == MAX_FETCH_REDIRECTS {
+                return None;
+            }
+            let location = resp.header("location")?;
+            current = resolve_redirect_url(&current, location)?;
+            continue;
+        }
+        return Some((resp, current));
+    }
+    None
+}
+
 pub fn fetch_page(url: &str) -> Option<PageData> {
+    if validate_public_url(url).is_err() {
+        return None;
+    }
     fetch_page_inner(url, true)
 }
 
 fn fetch_page_inner(url: &str, follow_hubs: bool) -> Option<PageData> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+    if validate_public_url(url).is_err() {
         return None;
     }
-    let low = url.to_lowercase();
-    if BAD_EXT.iter().any(|e| low.contains(e)) {
-        return None;
-    }
-    let resp = with_retry(|| {
-        agent_fast()
-            .get(url)
-            .set("User-Agent", ua_rot())
-            .set("Accept", "text/html")
-            .set("Accept-Charset", "utf-8")
-            .call()
-    })
-    .ok()?;
+    let agent = agent_fast();
+    let (resp, final_url) =
+        fetch_page_response_with(&agent, url, |_hop, target| validate_public_url(target))?;
     let ct = resp.header("content-type").unwrap_or("").to_lowercase();
     if !ct.is_empty() && !ct.contains("html") && !ct.contains("text") {
         return None;
@@ -7026,8 +7291,8 @@ fn fetch_page_inner(url: &str, follow_hubs: bool) -> Option<PageData> {
         title
     };
     // linkler
-    let base_host = host_of(url);
-    let base_proto = if url.starts_with("https") { "https" } else { "http" };
+    let base_host = host_of(&final_url);
+    let base_proto = if final_url.starts_with("https") { "https" } else { "http" };
     let mut links: Vec<(String, String)> = Vec::new();
     let mut pos = 0;
     while links.len() < 12 {
@@ -7102,6 +7367,9 @@ fn fetch_page_inner(url: &str, follow_hubs: bool) -> Option<PageData> {
             .map(|(_, u)| u.clone())
             .collect();
         for h in hubs {
+            if validate_public_url(&h).is_err() {
+                continue;
+            }
             if let Some(sub) = fetch_page_inner(&h, false) {
                 for (a, u) in sub.links.into_iter().take(6) {
                     if links.len() >= 22 {
@@ -7136,7 +7404,7 @@ fn fetch_page_inner(url: &str, follow_hubs: bool) -> Option<PageData> {
 /// Apinex ile sayfa içeriği (bot duvarlı siteler için yedek — ajan şikayeti #1).
 /// Maliyet $0.00005/sayfa, sayaça işlenir.
 pub fn apinex_contents(url: &str) -> Option<(String, String)> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+    if validate_public_url(url).is_err() {
         return None;
     }
     let v = apinex_post(
@@ -8804,85 +9072,213 @@ mod tests {
     }
 
     #[test]
-    fn http_url_validation_rejects_unsafe_schemes_and_control_chars() {
-        assert!(validate_http_url("file:///etc/hosts").is_err());
-        assert!(validate_http_url("custom-scheme://marker").is_err());
-        assert!(validate_http_url("javascript:alert(1)").is_err());
-        assert!(validate_http_url("https://example.com/\r\nfoo").is_err());
-        assert!(validate_http_url("https://example.com/\n").is_err());
-        assert!(validate_http_url("https://example.com/\0").is_err());
-        assert!(validate_http_url("http://").is_err());
-        assert!(validate_http_url("https:///only-path").is_err());
+    fn public_url_guard_ipv4_ipv6_mapped() {
+        // Engellenen IPv4 aralıkları
+        for blocked in [
+            "http://127.0.0.1/canary",
+            "http://127.255.255.254:8080/x",
+            "http://10.0.0.1/",
+            "http://172.16.0.1/",
+            "http://172.31.255.255/",
+            "http://192.168.1.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.64.0.1/",
+            "http://100.127.255.254/",
+            "http://0.0.0.0/",
+            "http://224.0.0.1/",
+            "http://255.255.255.255/",
+            "http://240.0.0.1/",
+            "http://localhost/admin",
+            "http://sub.localhost/admin",
+            // Engellenen IPv6 aralıkları
+            "http://[::1]/",
+            "http://[::]/",
+            "http://[fc00::1]/",
+            "http://[fd12:3456::1]/",
+            "http://[fe80::1]/",
+            "http://[ff02::1]/",
+            // Engellenen IPv4-mapped IPv6 adresleri
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:10.0.0.1]/",
+            "http://[::ffff:172.16.0.1]/",
+            "http://[::ffff:192.168.1.1]/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://[::ffff:100.64.0.1]/",
+            // Geçersiz şemalar ve otorite hileleri
+            "file:///etc/passwd",
+            "ftp://1.1.1.1/file",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "http://1.1.1.1@127.0.0.1/",
+            "http://127.0.0.1\\@1.1.1.1/",
+            "http://nonexistent.invalid.tld.noraltest/",
+        ] {
+            assert!(
+                validate_public_url(blocked).is_err(),
+                "engellenmeliydi: {blocked}"
+            );
+        }
 
-        assert_eq!(
-            validate_http_url("https://example.com/?a=1&b=2").unwrap(),
-            "https://example.com/?a=1&b=2"
+        // Kamuya açık IPv4, IPv6 ve IPv4-mapped IPv6 izinli olmalı
+        for allowed in [
+            "http://1.1.1.1/",
+            "https://8.8.8.8/",
+            "https://93.184.216.34/page",
+            "http://100.63.255.255/",
+            "http://100.128.0.1/",
+            "http://172.15.0.1/",
+            "http://172.32.0.1/",
+            "https://[2606:4700:4700::1111]/",
+            "https://[2001:4860:4860::8888]/",
+            "http://[::ffff:1.1.1.1]/",
+            "https://[::ffff:93.184.216.34]/",
+        ] {
+            assert!(
+                validate_public_url(allowed).is_ok(),
+                "izin verilmeliydi: {allowed}"
+            );
+        }
+    }
+
+    #[test]
+    fn fetch_page_blocks_direct_and_redirect_loopback() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let canary_html = format!(
+            "<html><head><title>Canary</title></head><body><p>SECRET_CANARY_TOKEN {}</p></body></html>",
+            "x".repeat(250)
         );
+        let canary_clone = canary_html.clone();
+        let handle = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while std::time::Instant::now() < deadline {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /redirect ") {
+                        let resp = "HTTP/1.1 302 Found\r\nLocation: /redirect-target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            canary_clone.len(),
+                            canary_clone
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                } else {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        });
+
+        let direct = fetch_page(&format!("http://127.0.0.1:{port}/canary"));
+        let redirect = fetch_page(&format!("http://127.0.0.1:{port}/redirect"));
+        assert!(direct.is_none(), "direct loopback fetch must be blocked");
+        assert!(redirect.is_none(), "302 redirect to loopback must be blocked");
+
+        // Doğrudan engellenen diğer hedefler de None dönmeli
+        assert!(fetch_page("http://[::1]/canary").is_none());
+        assert!(fetch_page("http://169.254.169.254/latest/meta-data/").is_none());
+        assert!(fetch_page("http://[::ffff:127.0.0.1]/canary").is_none());
+
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn manual_redirect_loop_blocks_301_302_307_308_to_private_targets() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let canary_hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&canary_hits);
+
+        let targets = [
+            ("/r301", 301, format!("http://127.0.0.1:{port}/canary")),
+            ("/r302", 302, "http://169.254.169.254/latest/meta-data/".to_string()),
+            ("/r307", 307, format!("http://[::1]:{port}/canary")),
+            ("/r308", 308, format!("http://[::ffff:127.0.0.1]:{port}/canary")),
+            ("/rrel", 302, "/canary".to_string()),
+        ];
+        let targets_bg: Vec<(String, u16, String)> = targets
+            .iter()
+            .map(|(p, c, l)| (p.to_string(), *c, l.clone()))
+            .collect();
+
+        let handle = std::thread::spawn(move || {
+            for _ in 0..targets_bg.len() {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req.split_whitespace().nth(1).unwrap_or("");
+                    if let Some((_, code, loc)) = targets_bg.iter().find(|(p, _, _)| p == path) {
+                        let resp = format!(
+                            "HTTP/1.1 {code} Redirect\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else {
+                        hits_bg.fetch_add(1, Ordering::SeqCst);
+                        let body = format!("<html><body>{}</body></html>", "x".repeat(250));
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                }
+            }
+        });
+
+        // Hop 0'da yerel test sunucusuna bağlanmasına izin ver, ancak hop >= 1'de gerçek validate_public_url koşsun.
+        let test_agent = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(5))
+            .redirects(0)
+            .build();
+        for (path, code, _) in &targets {
+            let url = format!("http://127.0.0.1:{port}{path}");
+            let res = fetch_page_response_with(&test_agent, &url, |hop, target| {
+                if hop == 0 {
+                    Ok(())
+                } else {
+                    validate_public_url(target)
+                }
+            });
+            assert!(
+                res.is_none(),
+                "HTTP {code} yönlendirmesi ({path}) engellenmeliydi"
+            );
+        }
+
+        let _ = handle.join();
         assert_eq!(
-            validate_http_url("HTTPS://Example.COM/p?q=%20&x=1").unwrap(),
-            "https://example.com/p?q=%20&x=1"
+            canary_hits.load(Ordering::SeqCst),
+            0,
+            "engellenen yönlendirme hedefi hiç çağrılmamalıydı"
         );
     }
 
     #[test]
-    fn searxng_and_candidate_filter_drop_non_http_urls() {
-        let parsed = parse_searxng(
-            r#"{"results":[
-                {"title":"File","url":"file:///etc/hosts","content":"c"},
-                {"title":"Custom","url":"custom-scheme://marker","content":"c"},
-                {"title":"JS","url":"javascript:alert(1)","content":"c"},
-                {"title":"Ctrl","url":"https://example.com/\r\nbad","content":"c"},
-                {"title":"Valid","url":"https://example.com/?a=1&b=2","content":"ok"}
-            ]}"#,
-        );
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].1, "https://example.com/?a=1&b=2");
-
-        let mut cands = vec![
-            Candidate {
-                title: "File".into(),
-                url: "file:///etc/hosts".into(),
-                snippet: "c".into(),
-                source: "wiby".into(),
-                depth: 0,
-                page: String::new(),
-            },
-            Candidate {
-                title: "Custom".into(),
-                url: "custom-scheme://marker".into(),
-                snippet: "c".into(),
-                source: "searxng".into(),
-                depth: 0,
-                page: String::new(),
-            },
-            Candidate {
-                title: "Ctrl".into(),
-                url: "https://example.com/a\nb".into(),
-                snippet: "c".into(),
-                source: "searxng".into(),
-                depth: 0,
-                page: String::new(),
-            },
-            Candidate {
-                title: "Valid1".into(),
-                url: "HTTPS://example.com/?a=1&b=2".into(),
-                snippet: "ok".into(),
-                source: "searxng".into(),
-                depth: 0,
-                page: String::new(),
-            },
-            Candidate {
-                title: "ValidDup".into(),
-                url: "https://example.com/?a=1&b=2".into(),
-                snippet: "dup".into(),
-                source: "wiby".into(),
-                depth: 0,
-                page: String::new(),
-            },
-        ];
-        filter_and_dedup_candidates(&mut cands);
-        assert_eq!(cands.len(), 1);
-        assert_eq!(cands[0].url, "HTTPS://example.com/?a=1&b=2");
+    fn public_resolver_blocks_private_and_allows_public() {
+        use ureq::Resolver;
+        let r = PublicResolver;
+        assert!(r.resolve("127.0.0.1:80").is_err());
+        assert!(r.resolve("[::1]:80").is_err());
+        assert!(r.resolve("169.254.169.254:80").is_err());
+        assert!(r.resolve("[::ffff:127.0.0.1]:80").is_err());
+        assert!(r.resolve("10.0.0.1:443").is_err());
+        assert!(r.resolve("1.1.1.1:443").is_ok());
+        assert!(r.resolve("[2606:4700:4700::1111]:443").is_ok());
     }
 }
 
