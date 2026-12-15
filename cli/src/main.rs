@@ -294,8 +294,59 @@ fn banner() {
     println!("{dm}  ── nöral araştırma motoru · 70+ canlı kaynak · MLP sıralayıcı · v{SURUM} ──{rst}", dm = p.dm, rst = p.rst);
 }
 
-/// Animasyonlu bekleme imleci (süre sayaçlı). Dönen handle + durdurma bayrağı verir.
-fn spin(mesaj: &str) -> (std::thread::JoinHandle<()>, Arc<AtomicBool>) {
+/// Spinner yalnızca stderr bir terminal ise ve TERM="dumb" değilse çalışır.
+fn spinner_acik_mi(stderr_is_tty: bool, term: Option<&str>) -> bool {
+    stderr_is_tty && term != Some("dumb")
+}
+
+fn spinner_etkin() -> bool {
+    use std::io::IsTerminal;
+    let term = std::env::var("TERM").ok();
+    spinner_acik_mi(std::io::stderr().is_terminal(), term.as_deref())
+}
+
+/// Bekleme imleci koruyucusu: kapalıysa thread açmadan no-op döner.
+struct Spinner {
+    handle: Option<std::thread::JoinHandle<()>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Spinner {
+    fn disabled() -> Self {
+        Self {
+            handle: None,
+            stop: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    #[cfg(test)]
+    fn is_active(&self) -> bool {
+        self.handle.is_some()
+    }
+
+    fn stop(mut self) {
+        self.finish();
+    }
+
+    fn finish(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for Spinner {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+/// Animasyonlu bekleme imleci (süre sayaçlı, stderr'e yazar). Kapalıysa no-op döner.
+fn spin_if(enabled: bool, mesaj: &str) -> Spinner {
+    if !enabled {
+        return Spinner::disabled();
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
     let m = mesaj.to_string();
@@ -305,7 +356,7 @@ fn spin(mesaj: &str) -> (std::thread::JoinHandle<()>, Arc<AtomicBool>) {
         let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         let mut i = 0usize;
         while !s2.load(Ordering::Relaxed) {
-            print!(
+            eprint!(
                 "\r{cy}{frm}{rst} {msg} {dm}{sn}sn{rst}",
                 cy = p.cy,
                 frm = frames[i % frames.len()],
@@ -314,14 +365,21 @@ fn spin(mesaj: &str) -> (std::thread::JoinHandle<()>, Arc<AtomicBool>) {
                 dm = p.dm,
                 sn = t0.elapsed().as_secs()
             );
-            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let _ = std::io::Write::flush(&mut std::io::stderr());
             std::thread::sleep(Duration::from_millis(80));
             i += 1;
         }
-        print!("\r\x1b[2K");
-        let _ = std::io::Write::flush(&mut std::io::stdout());
+        eprint!("\r\x1b[2K");
+        let _ = std::io::Write::flush(&mut std::io::stderr());
     });
-    (h, stop)
+    Spinner {
+        handle: Some(h),
+        stop,
+    }
+}
+
+fn spin(mesaj: &str) -> Spinner {
+    spin_if(spinner_etkin(), mesaj)
 }
 
 fn open_url(u: &str) {
@@ -417,22 +475,21 @@ fn yardim() {
 fn arastir(query: &str, deep: bool, apx: u8, limit: usize, json: bool) {
     use std::time::Instant;
     let t0 = Instant::now();
-    let (spin_h, spin_stop) = if json {
-        // JSON pipedir — animasyon yok.
-        let h = std::thread::spawn(|| {});
-        (h, Arc::new(AtomicBool::new(true)))
+    let spinner = if json {
+        // JSON çıktısında animasyon kapalıdır (thread açılmaz).
+        Spinner::disabled()
     } else {
         spin("kaynaklar taranıyor…")
     };
     let snap = neural::load_or_train();
     let (cands, sources, silent, cost) = fetch::live_search(query, deep, apx);
+    let raw_candidates = cands.len();
     let results = research::rank(&research::NeuralRank, &snap.net, query, cands);
-    spin_stop.store(true, Ordering::Relaxed);
-    let _ = spin_h.join();
+    spinner.stop();
     if json {
         let rep = serde_json::json!({
             "query": query,
-            "candidates": results.len(),
+            "candidates": raw_candidates,
             "sources": sources,
             "silent": silent,
             "elapsed_ms": t0.elapsed().as_millis(),
@@ -460,7 +517,7 @@ fn arastir(query: &str, deep: bool, apx: u8, limit: usize, json: bool) {
     panel(&p, w, &format!("\"{}\"", kisalt(&temiz_sorgu, w / 2)), &[format!(
         "{} sonuç · {} aday · {} kaynak · {} · {}",
         results.len(),
-        results.len(),
+        raw_candidates,
         sources.len(),
         sure,
         ucret
@@ -504,12 +561,39 @@ fn testmodu() {
     }
 }
 
-fn ajan(message: &str, mode: &str) {
+#[derive(Debug, PartialEq, Eq)]
+enum CliError {
+    Usage(String),
+    MissingKey(String),
+    ModelError(String),
+}
+
+impl CliError {
+    fn exit_code(&self) -> i32 {
+        match self {
+            CliError::Usage(_) | CliError::MissingKey(_) => 2,
+            CliError::ModelError(_) => 1,
+        }
+    }
+}
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CliError::Usage(msg) | CliError::MissingKey(msg) | CliError::ModelError(msg) => {
+                write!(f, "{}", msg)
+            }
+        }
+    }
+}
+
+fn ajan(message: &str, mode: &str) -> Result<(), CliError> {
     let key = match nim::nim_key() {
         Some(k) => k,
         None => {
-            eprintln!("NIM anahtarı yok: NIM_KEY env ver ya da masaüstünden kaydet.");
-            std::process::exit(2);
+            return Err(CliError::MissingKey(
+                "NIM anahtarı yok: NIM_KEY env ver ya da masaüstünden kaydet.".to_string(),
+            ));
         }
     };
     let snap = neural::load_or_train();
@@ -533,15 +617,16 @@ fn ajan(message: &str, mode: &str) {
     let mut seen_q = std::collections::HashSet::new();
     let mut adim = 0usize;
     for _step in 0..6 {
-        let (sh, ss) = spin("model düşünüyor…");
+        let spinner = spin("model düşünüyor…");
         let sonuc = nim::chat(&key, nim::DEFAULT_MODEL, &messages, &tools);
-        ss.store(true, Ordering::Relaxed);
-        let _ = sh.join();
+        spinner.stop();
         let reply = match sonuc {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("model hatası: {}", sanitize_term(&e, false));
-                break;
+                return Err(CliError::ModelError(format!(
+                    "model hatası: {}",
+                    sanitize_term(&e, false)
+                )));
             }
         };
         if reply.tool_calls.is_empty() {
@@ -551,7 +636,7 @@ fn ajan(message: &str, mode: &str) {
             } else {
                 println!("{}", sanitize_term(&reply.content, true));
             }
-            return;
+            return Ok(());
         }
         adim += 1;
         eprintln!(
@@ -643,6 +728,7 @@ fn ajan(message: &str, mode: &str) {
         println!("{}{}── bulgular ──{}", p.b, p.cy, p.rst);
         println!("{}", sanitize_term(&evidence.join("\n"), true));
     }
+    Ok(())
 }
 
 /// Etkileşimli menü: düz `noral` yazınca açılır (arama kutulu mini arayüz).
@@ -689,7 +775,9 @@ fn menu() {
                 }
                 let m = m.trim();
                 if !m.is_empty() {
-                    ajan(m, "arastirma");
+                    if let Err(err) = ajan(m, "arastirma") {
+                        eprintln!("{}", sanitize_term(&err.to_string(), false));
+                    }
                 }
             }
             "3" => testmodu(),
@@ -703,62 +791,335 @@ fn menu() {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Menu,
+    Version,
+    Help,
+    TestMode,
+    Agent {
+        message: String,
+        mode: &'static str,
+    },
+    Search {
+        query: String,
+        deep: bool,
+        apx: u8,
+        limit: usize,
+        json: bool,
+    },
+}
+
+fn parse_limit_val(val: &str) -> Result<usize, CliError> {
+    let n = val
+        .parse::<usize>()
+        .map_err(|_| CliError::Usage(format!("geçersiz --limit değeri: {}", val)))?;
+    Ok(n.clamp(1, 50))
+}
+
+fn parse_args<S: AsRef<str>>(args: &[S]) -> Result<Command, CliError> {
+    if args.is_empty() {
+        return Ok(Command::Menu);
+    }
+
+    let mut deep = true;
+    let mut apx = 1u8;
+    let mut limit = 10usize;
+    let mut json = false;
+    let mut is_agent = false;
+    let mut osint = false;
+    let mut testmode = false;
+    let mut only_positional = false;
+    let mut positionals: Vec<&str> = Vec::new();
+
+    let mut iter = args.iter().map(|s| s.as_ref());
+    while let Some(arg) = iter.next() {
+        if only_positional {
+            positionals.push(arg);
+            continue;
+        }
+        match arg {
+            "--" => only_positional = true,
+            "--version" | "-V" => return Ok(Command::Version),
+            "--help" | "-h" => return Ok(Command::Help),
+            "--testmode" => testmode = true,
+            "--agent" => is_agent = true,
+            "--osint" => osint = true,
+            "--fast" => deep = false,
+            "--apx0" => apx = 0,
+            "--apx1" => apx = 1,
+            "--apx2" => apx = 2,
+            "--json" => json = true,
+            "--limit" => {
+                let val = iter.next().ok_or_else(|| {
+                    CliError::Usage("--limit sayısal bir değer gerektirir (1-50).".to_string())
+                })?;
+                limit = parse_limit_val(val)?;
+            }
+            s if s.starts_with("--limit=") => {
+                let val = &s["--limit=".len()..];
+                limit = parse_limit_val(val)?;
+            }
+            s if s.starts_with('-') && s.len() > 1 => {
+                return Err(CliError::Usage(format!(
+                    "bilinmeyen bayrak: {} (kullanım için --help)",
+                    s
+                )));
+            }
+            pos => positionals.push(pos),
+        }
+    }
+
+    if testmode {
+        return Ok(Command::TestMode);
+    }
+
+    let query = positionals.join(" ");
+    if is_agent {
+        if query.trim().is_empty() {
+            return Err(CliError::Usage(
+                "kullanım: noral-cli --agent \"soru\" [--osint]".to_string(),
+            ));
+        }
+        let mode = if osint { "osint" } else { "arastirma" };
+        return Ok(Command::Agent { message: query, mode });
+    }
+
+    if query.trim().is_empty() {
+        return Err(CliError::Usage(
+            "sorgu gerekli (kullanım için --help)".to_string(),
+        ));
+    }
+
+    Ok(Command::Search {
+        query,
+        deep,
+        apx,
+        limit,
+        json,
+    })
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("noral-cli v{SURUM}");
-        return;
-    }
-    if args.is_empty() {
-        menu();
-        return;
-    }
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        yardim();
-        return;
-    }
-    if args.iter().any(|a| a == "--testmode") {
-        testmodu();
-        return;
-    }
-    if let Some(i) = args.iter().position(|a| a == "--agent") {
-        let msg = args.get(i + 1).cloned().unwrap_or_default();
-        if msg.trim().is_empty() || msg.starts_with("--") {
-            eprintln!("kullanım: noral-cli --agent \"soru\" [--osint]");
-            std::process::exit(2);
+    let cmd = match parse_args(&args) {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("{}", sanitize_term(&err.to_string(), false));
+            std::process::exit(err.exit_code());
         }
-        let mode = if args.iter().any(|a| a == "--osint") { "osint" } else { "arastirma" };
-        ajan(&msg, mode);
-        return;
-    }
-    // Araştırma: ilk bayrak-olmayan argüman sorgudur.
-    let query = args.iter().find(|a| !a.starts_with("--")).cloned().unwrap_or_default();
-    if query.trim().is_empty() {
-        yardim();
-        std::process::exit(2);
-    }
-    let deep = !args.iter().any(|a| a == "--fast");
-    let apx = if args.iter().any(|a| a == "--apx0") {
-        0
-    } else if args.iter().any(|a| a == "--apx2") {
-        2
-    } else {
-        1
     };
-    let limit = args
-        .iter()
-        .position(|a| a == "--limit")
-        .and_then(|i| args.get(i + 1))
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(10)
-        .clamp(1, 50);
-    let json = args.iter().any(|a| a == "--json");
-    arastir(&query, deep, apx, limit, json);
+    match cmd {
+        Command::Version => println!("noral-cli v{SURUM}"),
+        Command::Menu => menu(),
+        Command::Help => yardim(),
+        Command::TestMode => testmodu(),
+        Command::Agent { message, mode } => {
+            if let Err(err) = ajan(&message, mode) {
+                eprintln!("{}", sanitize_term(&err.to_string(), false));
+                std::process::exit(err.exit_code());
+            }
+        }
+        Command::Search {
+            query,
+            deep,
+            apx,
+            limit,
+            json,
+        } => {
+            arastir(&query, deep, apx, limit, json);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_empty_returns_menu() {
+        let empty: [&str; 0] = [];
+        assert_eq!(parse_args(&empty), Ok(Command::Menu));
+    }
+
+    #[test]
+    fn parse_version_help_and_testmode() {
+        assert_eq!(parse_args(&["--version"]), Ok(Command::Version));
+        assert_eq!(parse_args(&["-V"]), Ok(Command::Version));
+        assert_eq!(parse_args(&["--help"]), Ok(Command::Help));
+        assert_eq!(parse_args(&["-h"]), Ok(Command::Help));
+        assert_eq!(parse_args(&["--testmode"]), Ok(Command::TestMode));
+    }
+
+    #[test]
+    fn parse_limit_before_query_does_not_swallow_query() {
+        let cmd = parse_args(&["--limit", "5", "rust", "async"]).unwrap();
+        assert_eq!(
+            cmd,
+            Command::Search {
+                query: "rust async".to_string(),
+                deep: true,
+                apx: 1,
+                limit: 5,
+                json: false,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_flags_in_any_order_and_multiword_query() {
+        let cmd = parse_args(&["--fast", "neural", "--apx2", "search", "--json", "--limit=7"]).unwrap();
+        assert_eq!(
+            cmd,
+            Command::Search {
+                query: "neural search".to_string(),
+                deep: false,
+                apx: 2,
+                limit: 7,
+                json: true,
+            }
+        );
+
+        let cmd_apx0 = parse_args(&["query", "--apx0"]).unwrap();
+        assert_eq!(
+            cmd_apx0,
+            Command::Search {
+                query: "query".to_string(),
+                deep: true,
+                apx: 0,
+                limit: 10,
+                json: false,
+            }
+        );
+
+        let cmd_apx1 = parse_args(&["--apx0", "--apx1", "query"]).unwrap();
+        assert_eq!(
+            cmd_apx1,
+            Command::Search {
+                query: "query".to_string(),
+                deep: true,
+                apx: 1,
+                limit: 10,
+                json: false,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_double_dash_treats_following_tokens_as_positional() {
+        let cmd = parse_args(&["--limit", "3", "--", "--limit", "5", "--help"]).unwrap();
+        assert_eq!(
+            cmd,
+            Command::Search {
+                query: "--limit 5 --help".to_string(),
+                deep: true,
+                apx: 1,
+                limit: 3,
+                json: false,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_limit_bounds_and_invalid_values() {
+        assert_eq!(
+            parse_args(&["--limit", "0", "q"]).unwrap(),
+            Command::Search {
+                query: "q".to_string(),
+                deep: true,
+                apx: 1,
+                limit: 1,
+                json: false,
+            }
+        );
+        assert_eq!(
+            parse_args(&["--limit", "999", "q"]).unwrap(),
+            Command::Search {
+                query: "q".to_string(),
+                deep: true,
+                apx: 1,
+                limit: 50,
+                json: false,
+            }
+        );
+
+        for bad in [
+            &["--limit"][..],
+            &["--limit", "abc", "q"][..],
+            &["--limit", "-5", "q"][..],
+            &["--limit=", "q"][..],
+        ] {
+            let err = parse_args(bad).unwrap_err();
+            assert!(matches!(err, CliError::Usage(_)));
+            assert_eq!(err.exit_code(), 2);
+        }
+    }
+
+    #[test]
+    fn parse_unknown_flags_and_missing_query_fail_with_code_2() {
+        for bad in [
+            &["--unknown", "q"][..],
+            &["-x", "q"][..],
+            &["--fast"][..],
+            &["--json"][..],
+            &["--"][..],
+        ] {
+            let err = parse_args(bad).unwrap_err();
+            assert!(matches!(err, CliError::Usage(_)));
+            assert_eq!(err.exit_code(), 2);
+        }
+    }
+
+    #[test]
+    fn parse_agent_and_osint() {
+        assert_eq!(
+            parse_args(&["--agent", "deep", "question"]).unwrap(),
+            Command::Agent {
+                message: "deep question".to_string(),
+                mode: "arastirma",
+            }
+        );
+        assert_eq!(
+            parse_args(&["--osint", "--agent", "target", "info"]).unwrap(),
+            Command::Agent {
+                message: "target info".to_string(),
+                mode: "osint",
+            }
+        );
+        let err = parse_args(&["--agent", "--osint"]).unwrap_err();
+        assert!(matches!(err, CliError::Usage(_)));
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    #[test]
+    fn cli_error_exit_codes_and_display() {
+        let u = CliError::Usage("bad flag".into());
+        let k = CliError::MissingKey("no key".into());
+        let m = CliError::ModelError("timeout".into());
+        assert_eq!(u.exit_code(), 2);
+        assert_eq!(k.exit_code(), 2);
+        assert_eq!(m.exit_code(), 1);
+        assert_eq!(u.to_string(), "bad flag");
+        assert_eq!(k.to_string(), "no key");
+        assert_eq!(m.to_string(), "timeout");
+    }
+
+    #[test]
+    fn disabled_spinner_is_noop_and_respects_tty_and_term() {
+        assert!(!spinner_acik_mi(false, Some("xterm-256color")));
+        assert!(!spinner_acik_mi(false, None));
+        assert!(!spinner_acik_mi(true, Some("dumb")));
+        assert!(spinner_acik_mi(true, Some("xterm-256color")));
+        assert!(spinner_acik_mi(true, None));
+
+        let s1 = Spinner::disabled();
+        assert!(!s1.is_active());
+        s1.stop();
+
+        let s2 = spin_if(false, "test");
+        assert!(!s2.is_active());
+        s2.stop();
+    }
 
     fn plain_pal() -> Pal {
         Pal { b: "", cy: "", mg: "", yl: "", dm: "", gn: "", rd: "", rst: "" }
