@@ -8,7 +8,18 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static NIM_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn nim_agent() -> &'static ureq::Agent {
+    NIM_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(90))
+            .build()
+    })
+}
 
 pub const NIM_BASE: &str = "https://integrate.api.nvidia.com/v1";
 pub const DEFAULT_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b";
@@ -239,9 +250,7 @@ pub fn chat(
     let mut attempt = 0u32;
     loop {
         attempt += 1;
-        let resp = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(90))
-            .build()
+        let resp = nim_agent()
             .post(&format!("{}/chat/completions", NIM_BASE))
             .set("Authorization", &format!("Bearer {}", key))
             .set("Content-Type", "application/json")
@@ -592,5 +601,106 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn paylasilan_nim_ajani() {
+        assert!(std::ptr::eq(nim_agent(), nim_agent()));
+    }
+
+    #[test]
+    fn nim_ajani_tcp_baglantisini_yeniden_kullanir() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        const REQ_COUNT: usize = 4;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_srv = accepted.clone();
+
+        let srv = std::thread::spawn(move || {
+            let mut served = 0usize;
+            while served < REQ_COUNT {
+                let (mut stream, _) = listener.accept().unwrap();
+                accepted_srv.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                while served < REQ_COUNT {
+                    buf.clear();
+                    let mut closed = false;
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        if let Some(end) = header_end {
+                            if buf.len() >= end + content_len {
+                                break;
+                            }
+                        } else if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            header_end = Some(end);
+                            if buf.len() >= end + content_len {
+                                break;
+                            }
+                        }
+                        match stream.read(&mut tmp) {
+                            Ok(0) => {
+                                closed = true;
+                                break;
+                            }
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                            Err(_) => {
+                                closed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if closed {
+                        break;
+                    }
+                    let body = r#"{"choices":[{"message":{"role":"assistant","content":"ok","tool_calls":[]}}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    stream.write_all(resp.as_bytes()).unwrap();
+                    stream.flush().unwrap();
+                    served += 1;
+                }
+            }
+        });
+
+        let url = format!("http://{}/v1/chat/completions", addr);
+        for _ in 0..REQ_COUNT {
+            let txt = nim_agent()
+                .post(&url)
+                .set("Content-Type", "application/json")
+                .send_string("{}")
+                .unwrap()
+                .into_string()
+                .unwrap();
+            let reply = parse_reply(&txt).unwrap();
+            assert_eq!(reply.content, "ok");
+        }
+        srv.join().unwrap();
+
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "ardışık {} NIM isteği tek TCP bağlantısını yeniden kullanmalı",
+            REQ_COUNT
+        );
     }
 }
