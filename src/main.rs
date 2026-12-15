@@ -115,36 +115,12 @@ fn has_non_empty_host(rest: &str) -> bool {
 /// Sekme URL izni: yalnızca http/https (boş olmayan host ile) veya tam `about:blank` açılır.
 /// Kontrol karakterleri, iç boşluklar ve Unicode satır ayırıcıları engellenir.
 fn url_izinli(u: &str) -> bool {
-    if u.chars()
-        .any(|c| c.is_ascii_control() || c.is_control() || c == '\u{2028}' || c == '\u{2029}')
-    {
+    let s = u.trim();
+    if s.is_empty() || s.chars().any(|c| c.is_control()) {
         return false;
     }
-    let trimmed = u.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace()) {
-        return false;
-    }
-    if trimmed == "about:blank" {
-        return true;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let rest = if lower.starts_with("http://") {
-        &trimmed[7..]
-    } else if lower.starts_with("https://") {
-        &trimmed[8..]
-    } else {
-        return false;
-    };
-    has_non_empty_host(rest)
-}
-
-/// `UserEvent::OpenTab` için güvenli JS çağrısı üretir (`serde_json::to_string` ile serileştirir).
-fn open_tab_script(url: &str) -> Option<String> {
-    if !url_izinli(url) {
-        return None;
-    }
-    let literal = serde_json::to_string(url.trim()).ok()?;
-    Some(format!("window.__noralOpen({})", literal))
+    let l = s.to_ascii_lowercase();
+    l.starts_with("http://") || l.starts_with("https://") || l == "about:blank"
 }
 
 /// Ana WebView yalnızca kabuk kökenindeyken JS çalıştırır.
@@ -998,11 +974,12 @@ fn main() {
                     merge(h_m, n_m, "Mojeek-H", "harvest-mojeek");
                     let was_cached = false;
                     let offline = cands.is_empty();
-                    let cands = if offline {
+                    let mut cands = if offline {
                         research::mock_candidates(&query)
                     } else {
                         cands
                     };
+                    cands.retain(|c| url_izinli(&c.url));
                     let mut srcs = sources;
                     if offline {
                         srcs = vec!["çevrimdışı-yedek".to_string()];
