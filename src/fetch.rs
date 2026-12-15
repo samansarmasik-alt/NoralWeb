@@ -10,9 +10,9 @@
 
 use super::research::Candidate;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Apinex harcaması (mikro-dolar, arama başına sıfırlanır).
 static API_COST_MICRO: AtomicU64 = AtomicU64::new(0);
@@ -75,15 +75,26 @@ fn agent_noredir() -> ureq::Agent {
 }
 
 /// 429/503/5xx + taşıma hatalarında beklemeli tekrar (ajan şikayeti #4).
-/// Girişte istek freni: en fazla 10 paralel + mini-jitter (kendi 429'umuzu üretmeyelim).
-fn with_retry<F>(mut f: F) -> Result<ureq::Response, ureq::Error>
+/// Her denemede istek freni alınır; tekrar beklemesi öncesi yuva bırakılır.
+fn with_retry<F>(f: F) -> Result<ureq::Response, ureq::Error>
 where
     F: FnMut() -> Result<ureq::Response, ureq::Error>,
 {
-    let _slot = throttle();
+    with_retry_with(throttle, f)
+}
+
+fn with_retry_with<'a, S, F>(mut acquire_slot: S, mut f: F) -> Result<ureq::Response, ureq::Error>
+where
+    S: FnMut() -> Slot<'a>,
+    F: FnMut() -> Result<ureq::Response, ureq::Error>,
+{
     let mut wait = 1u64;
     for attempt in 1..=3u32 {
-        match f() {
+        let res = {
+            let _slot = acquire_slot();
+            f()
+        };
+        match res {
             Ok(r) => return Ok(r),
             Err(ureq::Error::Status(code @ (429 | 500 | 502 | 503), _)) if attempt < 3 => {
                 let _ = code;
@@ -113,29 +124,115 @@ fn get_text(url: &str) -> Option<String> {
     .ok()
 }
 
-/// Paralel istek freni (en fazla 10 uçuşan istek) + mini-jitter.
-/// Drop olunca yuva bırakılır (RAII).
-static ACTIVE_REQ: AtomicUsize = AtomicUsize::new(0);
-static REQ_SEQ: AtomicUsize = AtomicUsize::new(0);
-struct Slot;
-impl Drop for Slot {
+/// Paralel istek freni (varsayılan en fazla 24 uçuşan istek, Condvar semaforu).
+/// Drop olunca yalnızca izin alınmışsa yuva bırakılır (RAII, underflow imkansız).
+const DEFAULT_MAX_CONCURRENT_REQ: usize = 24;
+const DEFAULT_THROTTLE_WAIT: Duration = Duration::from_secs(10);
+
+struct ReqSemaphore {
+    active: Mutex<usize>,
+    cvar: Condvar,
+    limit: usize,
+    wait_timeout: Duration,
+}
+
+struct Slot<'a> {
+    sem: &'a ReqSemaphore,
+    acquired: bool,
+}
+
+impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        ACTIVE_REQ.fetch_sub(1, Ordering::SeqCst);
+        if !self.acquired {
+            return;
+        }
+        let mut active = self.sem.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        drop(active);
+        self.sem.cvar.notify_one();
     }
 }
-fn throttle() -> Slot {
-    let seq = REQ_SEQ.fetch_add(1, Ordering::Relaxed);
-    std::thread::sleep(Duration::from_millis((seq % 7) as u64 * 25));
-    let mut spins = 0;
-    while ACTIVE_REQ.fetch_add(1, Ordering::SeqCst) >= 10 {
-        ACTIVE_REQ.fetch_sub(1, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(50));
-        spins += 1;
-        if spins > 200 {
-            break;
+
+impl ReqSemaphore {
+    fn new(limit: usize, wait_timeout: Duration) -> Self {
+        Self {
+            active: Mutex::new(0),
+            cvar: Condvar::new(),
+            limit: limit.max(1),
+            wait_timeout,
         }
     }
-    Slot
+
+    fn acquire(&self) -> Slot<'_> {
+        self.acquire_with_timeout(self.wait_timeout)
+    }
+
+    fn acquire_with_timeout(&self, timeout: Duration) -> Slot<'_> {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        if *active < self.limit {
+            *active += 1;
+            return Slot {
+                sem: self,
+                acquired: true,
+            };
+        }
+        let deadline = Instant::now() + timeout;
+        while *active >= self.limit {
+            let now = Instant::now();
+            if now >= deadline {
+                return Slot {
+                    sem: self,
+                    acquired: false,
+                };
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let (guard, wait_res) = self
+                .cvar
+                .wait_timeout(active, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            active = guard;
+            if *active < self.limit {
+                *active += 1;
+                return Slot {
+                    sem: self,
+                    acquired: true,
+                };
+            }
+            if wait_res.timed_out() {
+                return Slot {
+                    sem: self,
+                    acquired: false,
+                };
+            }
+        }
+        *active += 1;
+        Slot {
+            sem: self,
+            acquired: true,
+        }
+    }
+
+    #[cfg(test)]
+    fn active_count(&self) -> usize {
+        *self.active.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+static THROTTLE: OnceLock<ReqSemaphore> = OnceLock::new();
+
+fn global_throttle() -> &'static ReqSemaphore {
+    THROTTLE.get_or_init(|| {
+        let limit = std::env::var("NORAL_MAX_CONCURRENT_REQ")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(DEFAULT_MAX_CONCURRENT_REQ);
+        ReqSemaphore::new(limit, DEFAULT_THROTTLE_WAIT)
+    })
+}
+
+fn throttle() -> Slot<'static> {
+    global_throttle().acquire()
 }
 
 /// Çerez kavanozu: duvarlı uçlar (Yahoo YBV/sB, Qwant datadome, DDG kl/df)
@@ -8479,6 +8576,363 @@ mod tests {
         let mut s = Vec::new();
         src_mwmbl("rust", &mut o, &mut s);
         assert!(!o.is_empty(), "Mwmbl sonuç dönmedi");
+    }
+
+    #[test]
+    fn throttle_timeout_never_underflows() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let limit = 2usize;
+        let callers = 12usize;
+        let sem = Arc::new(ReqSemaphore::new(limit, Duration::from_millis(30)));
+        let barrier = Arc::new(Barrier::new(callers));
+        let timed_out = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+
+        let mut handles = Vec::with_capacity(callers);
+        for _ in 0..callers {
+            let sem = Arc::clone(&sem);
+            let barrier = Arc::clone(&barrier);
+            let timed_out = Arc::clone(&timed_out);
+            let max_seen = Arc::clone(&max_seen);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let slot = sem.acquire();
+                let cur = sem.active_count();
+                assert!(cur <= limit, "active count exceeded limit: {}", cur);
+                max_seen.fetch_max(cur, Ordering::SeqCst);
+                if slot.acquired {
+                    std::thread::sleep(Duration::from_millis(90));
+                } else {
+                    timed_out.fetch_add(1, Ordering::SeqCst);
+                }
+                drop(slot);
+                let after = sem.active_count();
+                assert!(after <= limit, "active count underflowed or exceeded limit: {}", after);
+            }));
+        }
+        for h in handles {
+            h.join().expect("caller thread panicked");
+        }
+
+        assert!(
+            timed_out.load(Ordering::SeqCst) > 0,
+            "expected at least one caller to hit wait timeout"
+        );
+        assert_eq!(sem.active_count(), 0, "active permit count must return to 0");
+
+        // Subsequent acquisition after timeouts must succeed immediately without poisoning.
+        let s1 = sem.acquire_with_timeout(Duration::from_millis(50));
+        assert!(s1.acquired, "permit should be available after contention");
+        assert_eq!(sem.active_count(), 1);
+        drop(s1);
+        assert_eq!(sem.active_count(), 0);
+    }
+
+    #[test]
+    fn throttle_release_wakes_waiter_under_10ms() {
+        use std::sync::{mpsc, Arc};
+
+        let sem = Arc::new(ReqSemaphore::new(1, Duration::from_secs(2)));
+        let holder = sem.acquire();
+        assert!(holder.acquired);
+
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let sem_w = Arc::clone(&sem);
+        let waiter = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            let slot = sem_w.acquire();
+            let acquired_at = Instant::now();
+            assert!(slot.acquired);
+            done_tx.send(acquired_at).unwrap();
+            drop(slot);
+        });
+
+        ready_rx.recv().unwrap();
+        // Give the waiter thread time to park on Condvar::wait_timeout.
+        std::thread::sleep(Duration::from_millis(20));
+
+        let released_at = Instant::now();
+        drop(holder);
+
+        let acquired_at = done_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        waiter.join().unwrap();
+
+        let wake_latency = acquired_at.saturating_duration_since(released_at);
+        assert!(
+            wake_latency < Duration::from_millis(10),
+            "expected waiter to wake in <10ms, took {:?}",
+            wake_latency
+        );
+        assert_eq!(sem.active_count(), 0);
+    }
+
+    #[test]
+    fn with_retry_releases_slot_during_backoff() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{mpsc, Arc};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let req_count = Arc::new(AtomicUsize::new(0));
+        let req_count_srv = Arc::clone(&req_count);
+        let (backoff_tx, backoff_rx) = mpsc::channel::<usize>();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let n = req_count_srv.fetch_add(1, Ordering::SeqCst) + 1;
+                let resp = match n {
+                    1 => "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    2 => "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    _ => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                };
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                if n <= 2 {
+                    let _ = backoff_tx.send(n);
+                }
+            }
+        });
+
+        let sem = Arc::new(ReqSemaphore::new(1, Duration::from_secs(5)));
+        let sem_probe = Arc::clone(&sem);
+
+        let probe = std::thread::spawn(move || {
+            // Check permit availability during both the 1s (attempt 1) and 2s (attempt 2) sleeps.
+            for attempt in 1..=2 {
+                let seen = backoff_rx.recv_timeout(Duration::from_secs(4)).unwrap();
+                assert_eq!(seen, attempt);
+                // Allow a few ms for ureq to return and with_retry_with to drop _slot.
+                std::thread::sleep(Duration::from_millis(30));
+                let start = Instant::now();
+                let slot = sem_probe.acquire_with_timeout(Duration::from_millis(200));
+                let elapsed = start.elapsed();
+                assert!(
+                    slot.acquired,
+                    "permit was still held during attempt {} backoff sleep",
+                    attempt
+                );
+                assert!(
+                    elapsed < Duration::from_millis(100),
+                    "expected immediate permit acquisition during backoff {}, took {:?}",
+                    attempt,
+                    elapsed
+                );
+                drop(slot);
+            }
+        });
+
+        let url = format!("http://{}/retry-test", addr);
+        let resp = with_retry_with(|| sem.acquire(), || agent().get(&url).call())
+            .expect("third attempt should succeed");
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.into_string().unwrap(), "ok");
+
+        probe.join().unwrap();
+        server.join().unwrap();
+        assert_eq!(req_count.load(Ordering::SeqCst), 3);
+        assert_eq!(sem.active_count(), 0);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_throttle_fanout_75() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        fn start_mock_server() -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_srv = Arc::clone(&stop);
+            let retry_seen = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
+
+            let handle = std::thread::spawn(move || {
+                while !stop_srv.load(Ordering::Relaxed) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        break;
+                    };
+                    if stop_srv.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let retry_seen = Arc::clone(&retry_seen);
+                    std::thread::spawn(move || {
+                        let mut buf = [0u8; 1024];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or("/")
+                            .to_string();
+
+                        let resp = if path.starts_with("/slow/") {
+                            std::thread::sleep(Duration::from_millis(200));
+                            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow"
+                        } else if path.starts_with("/retry/") {
+                            let count = {
+                                let mut map = retry_seen.lock().unwrap();
+                                let c = map.entry(path).or_insert(0);
+                                *c += 1;
+                                *c
+                            };
+                            if count == 1 {
+                                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            } else {
+                                "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nretry"
+                            }
+                        } else {
+                            std::thread::sleep(Duration::from_millis(10));
+                            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfast"
+                        };
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                    });
+                }
+            });
+            (format!("http://{}", addr), stop, handle)
+        }
+
+        fn percentile(sorted: &[u128], pct: usize) -> u128 {
+            let idx = ((sorted.len().saturating_sub(1)) * pct) / 100;
+            sorted[idx]
+        }
+
+        // Baseline model: 10-slot spin-poll throttle + 0-150ms REQ_SEQ jitter + slot held across retry sleep.
+        fn run_baseline_fanout(base_url: &str, iter: usize) -> Duration {
+            let active = Arc::new(AtomicUsize::new(0));
+            let seq = Arc::new(AtomicUsize::new(0));
+            let start = Instant::now();
+            let mut handles = Vec::with_capacity(75);
+            for i in 0..75usize {
+                let url = if i % 10 == 0 {
+                    format!("{}/retry/{}-{}", base_url, iter, i)
+                } else if i % 4 == 0 {
+                    format!("{}/slow/{}-{}", base_url, iter, i)
+                } else {
+                    format!("{}/fast/{}-{}", base_url, iter, i)
+                };
+                let active = Arc::clone(&active);
+                let seq = Arc::clone(&seq);
+                handles.push(std::thread::spawn(move || {
+                    let s = seq.fetch_add(1, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis((s % 7) as u64 * 25));
+                    let mut spins = 0;
+                    let mut acquired = false;
+                    while active.fetch_add(1, Ordering::SeqCst) >= 10 {
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(50));
+                        spins += 1;
+                        if spins > 200 {
+                            break;
+                        }
+                    }
+                    if spins <= 200 {
+                        acquired = true;
+                    }
+                    let mut wait = 1u64;
+                    for attempt in 1..=3u32 {
+                        match agent().get(&url).call() {
+                            Ok(_) => break,
+                            Err(ureq::Error::Status(429 | 500 | 502 | 503, _)) if attempt < 3 => {
+                                std::thread::sleep(Duration::from_secs(wait));
+                                wait *= 2;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    if acquired {
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            start.elapsed()
+        }
+
+        // New implementation: 24-slot Condvar semaphore + per-attempt with_retry_with.
+        fn run_condvar_fanout(sem: &Arc<ReqSemaphore>, base_url: &str, iter: usize) -> Duration {
+            let start = Instant::now();
+            let mut handles = Vec::with_capacity(75);
+            for i in 0..75usize {
+                let url = if i % 10 == 0 {
+                    format!("{}/retry/{}-{}", base_url, iter, i)
+                } else if i % 4 == 0 {
+                    format!("{}/slow/{}-{}", base_url, iter, i)
+                } else {
+                    format!("{}/fast/{}-{}", base_url, iter, i)
+                };
+                let sem = Arc::clone(sem);
+                handles.push(std::thread::spawn(move || {
+                    let _ = with_retry_with(|| sem.acquire(), || agent().get(&url).call());
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            start.elapsed()
+        }
+
+        let (base_url, stop, srv) = start_mock_server();
+        let addr_only = base_url.trim_start_matches("http://").to_string();
+        let sem = Arc::new(ReqSemaphore::new(
+            DEFAULT_MAX_CONCURRENT_REQ,
+            DEFAULT_THROTTLE_WAIT,
+        ));
+
+        let runs = 5usize;
+        let mut base_ms = Vec::with_capacity(runs);
+        let mut new_ms = Vec::with_capacity(runs);
+
+        for r in 0..runs {
+            let d_base = run_baseline_fanout(&base_url, r);
+            base_ms.push(d_base.as_millis());
+            let d_new = run_condvar_fanout(&sem, &base_url, r + 100);
+            new_ms.push(d_new.as_millis());
+            assert_eq!(sem.active_count(), 0);
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(&addr_only);
+        srv.join().unwrap();
+
+        base_ms.sort_unstable();
+        new_ms.sort_unstable();
+
+        let base_p50 = percentile(&base_ms, 50);
+        let base_p95 = percentile(&base_ms, 95);
+        let new_p50 = percentile(&new_ms, 50);
+        let new_p95 = percentile(&new_ms, 95);
+
+        println!(
+            "75-thread fan-out benchmark ({} runs):\n  baseline (10-slot spin+jitter+held-retry): p50={}ms, p95={}ms, all={:?}\n  condvar  (24-slot cvar+per-attempt):       p50={}ms, p95={}ms, all={:?}",
+            runs, base_p50, base_p95, base_ms, new_p50, new_p95, new_ms
+        );
+
+        assert!(
+            new_p50 < base_p50,
+            "expected condvar p50 ({}ms) < baseline p50 ({}ms)",
+            new_p50,
+            base_p50
+        );
+        assert!(
+            new_p95 < base_p95,
+            "expected condvar p95 ({}ms) < baseline p95 ({}ms)",
+            new_p95,
+            base_p95
+        );
     }
 }
 
