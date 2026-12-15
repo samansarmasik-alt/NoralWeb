@@ -115,12 +115,36 @@ fn has_non_empty_host(rest: &str) -> bool {
 /// Sekme URL izni: yalnızca http/https (boş olmayan host ile) veya tam `about:blank` açılır.
 /// Kontrol karakterleri, iç boşluklar ve Unicode satır ayırıcıları engellenir.
 fn url_izinli(u: &str) -> bool {
-    let s = u.trim();
-    if s.is_empty() || s.chars().any(|c| c.is_control()) {
+    if u.chars()
+        .any(|c| c.is_ascii_control() || c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+    {
         return false;
     }
-    let l = s.to_ascii_lowercase();
-    l.starts_with("http://") || l.starts_with("https://") || l == "about:blank"
+    let trimmed = u.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace()) {
+        return false;
+    }
+    if trimmed == "about:blank" {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if lower.starts_with("http://") {
+        &trimmed[7..]
+    } else if lower.starts_with("https://") {
+        &trimmed[8..]
+    } else {
+        return false;
+    };
+    has_non_empty_host(rest)
+}
+
+/// `UserEvent::OpenTab` için güvenli JS çağrısı üretir (`serde_json::to_string` ile serileştirir).
+fn open_tab_script(url: &str) -> Option<String> {
+    if !url_izinli(url) {
+        return None;
+    }
+    let literal = serde_json::to_string(url.trim()).ok()?;
+    Some(format!("window.__noralOpen({})", literal))
 }
 
 /// Ana WebView yalnızca kabuk kökenindeyken JS çalıştırır.
