@@ -9,7 +9,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use crate::neural::{self, NetSpec, Trace};
+use crate::neural::{self, NetSpec, NetViz, Trace};
+
+pub const DEFAULT_PAGE_SIZE: usize = 30;
 
 /// Ham aday sonuç (fetch.rs canlı doldurur).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,7 +61,8 @@ pub struct Report {
     pub sources: Vec<String>,
     pub elapsed_ms: u128,
     pub engine: String,
-    pub net: NetSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<NetViz>,
     pub model: neural::ModelInfo,
     pub depth: u8,
     /// Sonuç vermeyen kaynaklar (UI'da gri).
@@ -71,7 +74,58 @@ pub struct Report {
     /// Önbellekten mi geldi?
     #[serde(default)]
     pub cached: bool,
+    pub search_id: u64,
+    pub offset: usize,
+    pub limit: usize,
+    pub total_results: usize,
+    pub has_more: bool,
     pub results: Vec<Ranked>,
+}
+
+/// Sayfalama veya mod değişikliği yanıtı — aktif `SearchSession`'dan üretilir.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PageResponse {
+    pub search_id: u64,
+    pub mode: String,
+    pub offset: usize,
+    pub limit: usize,
+    pub total_results: usize,
+    pub has_more: bool,
+    pub results: Vec<Ranked>,
+}
+
+/// UI sıralama modu anahtarı (`klasik` veya `noral`).
+pub fn mode_key(r: &Ranked, mode: &str) -> f64 {
+    let base = if mode == "noral" {
+        r.detail.neural
+    } else {
+        r.detail.classic_norm
+    };
+    base * r.detail.mmr_penalty
+}
+
+/// Sıralı sonuçlardan istenen moda göre sınırlı sayfa dilimi üretir.
+pub fn slice_page(
+    all: &[Ranked],
+    mode: &str,
+    offset: usize,
+    limit: usize,
+) -> (Vec<Ranked>, bool) {
+    let page_limit = if limit == 0 { DEFAULT_PAGE_SIZE } else { limit };
+    if offset >= all.len() {
+        return (Vec::new(), false);
+    }
+    let mut indices: Vec<usize> = (0..all.len()).collect();
+    if mode == "klasik" || mode == "noral" {
+        indices.sort_by(|&a, &b| mode_key(&all[b], mode).total_cmp(&mode_key(&all[a], mode)));
+    }
+    let end = (offset + page_limit).min(indices.len());
+    let page = indices[offset..end]
+        .iter()
+        .map(|&idx| all[idx].clone())
+        .collect();
+    let has_more = end < indices.len();
+    (page, has_more)
 }
 
 /// Dış araştırma projesi buraya takılır.
@@ -633,5 +687,76 @@ mod tests {
             r[0].detail.neural,
             r[1].detail.neural
         );
+    }
+
+    #[test]
+    fn rapor_sayfalama_ve_net_atlama() {
+        let spec = crate::neural::net();
+        let cands: Vec<Candidate> = (0..500)
+            .map(|i| {
+                cand(
+                    &format!("Rust arama sonucu #{}", i),
+                    &format!("https://host{}.example.com/sayfa/{}", i % 50, i),
+                    &format!("Rust ve nöral sıralama hakkında ayrıntılı özet metni {}", i),
+                    if i % 3 == 0 { "github" } else { "ddg" },
+                )
+            })
+            .collect();
+        let ranked = rank(&NeuralRank, &spec, "rust noral siralama", cands);
+        assert_eq!(ranked.len(), 500);
+
+        let (page0, has_more0) = slice_page(&ranked, "klasik", 0, DEFAULT_PAGE_SIZE);
+        assert_eq!(page0.len(), DEFAULT_PAGE_SIZE);
+        assert!(has_more0);
+
+        let report_first = Report {
+            query: "rust noral siralama".into(),
+            candidates: ranked.len(),
+            sources: vec!["GitHub(167)".into(), "DDG(333)".into()],
+            elapsed_ms: 42,
+            engine: "mlp-12-48-28-1 + bm25/cos".into(),
+            net: Some(NetViz::from_spec(&spec, 1)),
+            model: crate::neural::ModelInfo {
+                version: 1,
+                clicks: 0,
+                trained: true,
+            },
+            depth: 1,
+            silent: vec![],
+            cost_usd: 0.0,
+            cached: false,
+            search_id: 1,
+            offset: 0,
+            limit: DEFAULT_PAGE_SIZE,
+            total_results: ranked.len(),
+            has_more: has_more0,
+            results: page0.clone(),
+        };
+        let first_json = serde_json::to_string(&report_first).unwrap();
+        assert!(
+            first_json.len() < 35_000,
+            "İlk rapor 35000 bayttan küçük olmalı, gelen: {}",
+            first_json.len()
+        );
+        assert!(first_json.contains("\"net\":{"));
+        assert!(!first_json.contains("\"b1\""));
+
+        let mut report_repeat = report_first;
+        report_repeat.net = None;
+        let repeat_json = serde_json::to_string(&report_repeat).unwrap();
+        assert!(
+            repeat_json.len() < 30_000,
+            "Tekrar rapor 30000 bayttan küçük olmalı, gelen: {}",
+            repeat_json.len()
+        );
+        assert!(!repeat_json.contains("\"net\""));
+
+        // Son sayfa sınır kontrolü
+        let (last_page, has_more_last) = slice_page(&ranked, "noral", 480, DEFAULT_PAGE_SIZE);
+        assert_eq!(last_page.len(), 20);
+        assert!(!has_more_last);
+        let (empty_page, has_more_empty) = slice_page(&ranked, "noral", 500, DEFAULT_PAGE_SIZE);
+        assert!(empty_page.is_empty());
+        assert!(!has_more_empty);
     }
 }

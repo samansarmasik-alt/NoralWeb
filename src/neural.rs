@@ -44,6 +44,41 @@ pub struct NetSpec {
     pub v: [f32; N_IN],
 }
 
+/// UI görselleştirmesi için hafif ağ paketi: ön-izdüşümlü `e = w1 · w2` (12×28 = 336 float) + `w3` (28 float).
+/// İleri besleme ve `noral-model.json` kalıcılığı `NetSpec` kullanmaya devam eder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetViz {
+    pub arch: String,
+    pub params: usize,
+    pub version: u32,
+    /// Düzleştirilmiş ön-izdüşüm: e[i*H2+j] = Σ_k w1[i*H1+k] * w2[k*H2+j]
+    #[serde(with = "serde_big_array::BigArray")]
+    pub e: [f32; N_IN * H2],
+    pub w3: [f32; H2],
+}
+
+impl NetViz {
+    pub fn from_spec(spec: &NetSpec, version: u32) -> Self {
+        let mut e = [0.0f32; N_IN * H2];
+        for i in 0..N_IN {
+            for j in 0..H2 {
+                let mut s = 0.0f32;
+                for k in 0..H1 {
+                    s += spec.w1[i * H1 + k] * spec.w2[k * H2 + j];
+                }
+                e[i * H2 + j] = s;
+            }
+        }
+        Self {
+            arch: spec.arch.clone(),
+            params: spec.params,
+            version,
+            e,
+            w3: spec.w3,
+        }
+    }
+}
+
 /// Başlangıç ağırlıkları: küçük, işaret-sezgisel (eğitim hizaya sokar).
 pub fn net() -> NetSpec {
     let mut w1 = [0.0f32; N_IN * H1];
@@ -643,6 +678,40 @@ mod tests {
         for p in &probes {
             assert!(p.pass, "prob başarısız: {} ({})", p.name, p.output);
         }
+    }
+
+    #[test]
+    fn netviz_izdusumu_ve_boyutu() {
+        let spec = net();
+        let viz = NetViz::from_spec(&spec, 7);
+        assert_eq!(viz.arch, spec.arch);
+        assert_eq!(viz.params, spec.params);
+        assert_eq!(viz.version, 7);
+        assert_eq!(viz.e.len(), N_IN * H2);
+        assert_eq!(viz.w3, spec.w3);
+        // Ön-izdüşüm w1·w2 matris çarpımıyla birebir aynı olmalı.
+        for i in 0..N_IN {
+            for j in 0..H2 {
+                let mut expected = 0.0f32;
+                for k in 0..H1 {
+                    expected += spec.w1[i * H1 + k] * spec.w2[k * H2 + j];
+                }
+                assert!((viz.e[i * H2 + j] - expected).abs() < 1e-6);
+            }
+        }
+        let json = serde_json::to_string(&viz).unwrap();
+        assert!(
+            json.len() < 5_000,
+            "NetViz JSON 5000 bayttan küçük olmalı, gelen: {}",
+            json.len()
+        );
+        // Kullanılmayan bias ve skip alanları dışarıda kalmalı.
+        assert!(!json.contains("\"b1\""));
+        assert!(!json.contains("\"b2\""));
+        assert!(!json.contains("\"b3\""));
+        assert!(!json.contains("\"v\""));
+        assert!(!json.contains("\"w1\""));
+        assert!(!json.contains("\"w2\""));
     }
 
     fn avg_loss(n: &NetSpec) -> f32 {
