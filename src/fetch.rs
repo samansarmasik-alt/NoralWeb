@@ -11,7 +11,7 @@
 use super::research::Candidate;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// Apinex harcaması (mikro-dolar, arama başına sıfırlanır).
@@ -45,33 +45,46 @@ fn ua_rot() -> &'static str {
     UAS[i % UAS.len()]
 }
 
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(6))
-        .build()
+static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+static AGENT_FAST: OnceLock<ureq::Agent> = OnceLock::new();
+static AGENT_LONG: OnceLock<ureq::Agent> = OnceLock::new();
+static AGENT_NOREDIR: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn agent() -> &'static ureq::Agent {
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(6))
+            .build()
+    })
 }
 
-fn agent_fast() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(5))
-        .build()
+fn agent_fast() -> &'static ureq::Agent {
+    AGENT_FAST.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(5))
+            .build()
+    })
 }
 
 /// Uzun kuyruk: ilk atışta 6sn'yi aşan yavaş uçlar (Marginalia + OpenLib) için.
 /// SADECE bu iki src fns kullanır, diğerlerine dokunma.
 const AGENT_LONG_SECS: u64 = 12;
-fn agent_long() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(AGENT_LONG_SECS))
-        .build()
+fn agent_long() -> &'static ureq::Agent {
+    AGENT_LONG.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(AGENT_LONG_SECS))
+            .build()
+    })
 }
 
 /// Yönlendirmesiz ajan: 307 bekçisinden çerez toplamak için (Yahoo 2-adımı).
-fn agent_noredir() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(6))
-        .redirects(0)
-        .build()
+fn agent_noredir() -> &'static ureq::Agent {
+    AGENT_NOREDIR.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(6))
+            .redirects(0)
+            .build()
+    })
 }
 
 /// 429/503/5xx + taşıma hatalarında beklemeli tekrar (ajan şikayeti #4).
@@ -8464,6 +8477,128 @@ mod tests {
         assert!(r[0].2.contains("Özet metni"));
         assert!(parse_mwmbl("[]").is_empty());
         assert!(parse_mwmbl("bu json değil").is_empty());
+    }
+
+    #[test]
+    fn paylasilan_ajan_kimligi() {
+        assert!(std::ptr::eq(agent(), agent()));
+        assert!(std::ptr::eq(agent_fast(), agent_fast()));
+        assert!(std::ptr::eq(agent_long(), agent_long()));
+        assert!(std::ptr::eq(agent_noredir(), agent_noredir()));
+
+        // Dört yardımcı birbirinden ayrı örnekler olmalı (farklı timeout/redirect ayarları).
+        assert!(!std::ptr::eq(agent(), agent_fast()));
+        assert!(!std::ptr::eq(agent(), agent_long()));
+        assert!(!std::ptr::eq(agent(), agent_noredir()));
+    }
+
+    #[test]
+    fn noredir_yonlendirmeyi_reddeder() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+
+        let srv = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let resp = "HTTP/1.1 307 Temporary Redirect\r\n\
+                        Location: /hedef\r\n\
+                        Set-Cookie: sid=test123; Path=/\r\n\
+                        Content-Length: 0\r\n\
+                        Connection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let url = format!("http://{}/basla", addr);
+        let res = agent_noredir().get(&url).call();
+        srv.join().unwrap();
+
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "agent_noredir yönlendirmeyi takip etmemeli"
+        );
+        match res {
+            Ok(r) => {
+                assert_eq!(r.status(), 307);
+                assert_eq!(r.header("set-cookie"), Some("sid=test123; Path=/"));
+            }
+            Err(ureq::Error::Status(code, r)) => {
+                assert_eq!(code, 307);
+                assert_eq!(r.header("set-cookie"), Some("sid=test123; Path=/"));
+            }
+            Err(e) => panic!("beklenmeyen hata: {}", e),
+        }
+    }
+
+    #[test]
+    fn ajan_tcp_baglantisini_yeniden_kullanir() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        const REQ_COUNT: usize = 5;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = std::sync::Arc::new(AtomicUsize::new(0));
+        let accepted_srv = accepted.clone();
+
+        let srv = std::thread::spawn(move || {
+            let mut served = 0usize;
+            while served < REQ_COUNT {
+                let (mut stream, _) = listener.accept().unwrap();
+                accepted_srv.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                while served < REQ_COUNT {
+                    buf.clear();
+                    let mut closed = false;
+                    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut tmp) {
+                            Ok(0) => {
+                                closed = true;
+                                break;
+                            }
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                            Err(_) => {
+                                closed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if closed {
+                        break;
+                    }
+                    let resp = "HTTP/1.1 200 OK\r\n\
+                                Content-Length: 2\r\n\
+                                Connection: keep-alive\r\n\r\nok";
+                    stream.write_all(resp.as_bytes()).unwrap();
+                    stream.flush().unwrap();
+                    served += 1;
+                }
+            }
+        });
+
+        let url = format!("http://{}/ping", addr);
+        for _ in 0..REQ_COUNT {
+            let body = agent().get(&url).call().unwrap().into_string().unwrap();
+            assert_eq!(body, "ok");
+        }
+        srv.join().unwrap();
+
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "ardışık {} istek tek TCP bağlantısını yeniden kullanmalı",
+            REQ_COUNT
+        );
     }
 
     #[test]
