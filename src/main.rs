@@ -9,14 +9,13 @@ mod research;
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tao::{
     dpi::LogicalSize,
     event::{Event, StartCause, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::WindowBuilder,
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
+    window::{WindowBuilder, WindowId},
 };
 use wry::WebViewBuilder;
 
@@ -172,48 +171,195 @@ enum UserEvent {
         id: u64,
         url: String,
         tx: std::sync::mpsc::Sender<String>,
-        timeout: Duration,
-        search_gen: Option<u64>,
+        exec_timeout: Duration,
+        overall_deadline: Instant,
     },
     HarvestDone {
         id: u64,
         json: String,
     },
-    CancelStaleHarvests {
-        active_gen: u64,
+    #[allow(dead_code)]
+    HarvestTimeout {
+        id: u64,
     },
 }
 
-/// Gizli hasat yuvası: pencere + görünüm düşürülünce kapanır.
+const HARVEST_MAX_ACTIVE: usize = 3;
+const HARVEST_MAX_QUEUE: usize = 9;
+const HARVEST_PAGE_EXEC_TIMEOUT: Duration = Duration::from_secs(14);
+const HARVEST_PAGE_QUEUE_BUDGET: Duration = Duration::from_secs(28);
+const HARVEST_PAGE_RECV_TIMEOUT: Duration = Duration::from_secs(30);
+const HARVEST_AGENT_EXEC_TIMEOUT: Duration = Duration::from_secs(15);
+const HARVEST_AGENT_QUEUE_BUDGET: Duration = Duration::from_secs(30);
+const HARVEST_AGENT_RECV_TIMEOUT: Duration = Duration::from_secs(32);
+
+const HARVEST_ERR_BUSY: &str = "{\"error\":\"hasat yoğunluğu\"}";
+const HARVEST_ERR_TIMEOUT: &str = "{\"error\":\"hasat zaman aşımı\"}";
+const HARVEST_ERR_CLOSED: &str = "{\"error\":\"hasat penceresi kapandı\"}";
+
+/// Gizli hasat yuvası: WebView pencereden önce düşürülerek temiz kapanır.
 struct HarvestSlot {
-    _win: tao::window::Window,
     _view: wry::WebView,
+    _win: tao::window::Window,
+}
+
+struct PendingHarvest {
+    id: u64,
+    url: String,
+    tx: std::sync::mpsc::Sender<String>,
+    exec_timeout: Duration,
+    overall_deadline: Instant,
+}
+
+struct ActiveHarvest<S, W> {
+    window_id: W,
+    _handle: S,
     tx: std::sync::mpsc::Sender<String>,
     deadline: Instant,
-    search_gen: Option<u64>,
+}
+
+/// Sınırlı FIFO hasat havuzu + olay döngüsü zaman aşımı yöneticisi.
+struct HarvestPool<S, W> {
+    max_active: usize,
+    max_queue: usize,
+    active: HashMap<u64, ActiveHarvest<S, W>>,
+    queue: VecDeque<PendingHarvest>,
+}
+
+impl<S, W: Copy + Eq> HarvestPool<S, W> {
+    fn new(max_active: usize, max_queue: usize) -> Self {
+        Self {
+            max_active,
+            max_queue,
+            active: HashMap::new(),
+            queue: VecDeque::new(),
+        }
+    }
+
+    fn enqueue(&mut self, req: PendingHarvest, now: Instant) -> bool {
+        if req.overall_deadline <= now {
+            let _ = req.tx.send(HARVEST_ERR_TIMEOUT.to_string());
+            return false;
+        }
+        if self.active.len() >= self.max_active && self.queue.len() >= self.max_queue {
+            let _ = req.tx.send(HARVEST_ERR_BUSY.to_string());
+            return false;
+        }
+        self.queue.push_back(req);
+        true
+    }
+
+    fn dispatch_ready<F>(&mut self, now: Instant, mut open_slot: F)
+    where
+        F: FnMut(u64, &str) -> Result<(S, W), &'static str>,
+    {
+        while self.active.len() < self.max_active {
+            let Some(req) = self.queue.pop_front() else {
+                break;
+            };
+            if req.overall_deadline <= now {
+                let _ = req.tx.send(HARVEST_ERR_TIMEOUT.to_string());
+                continue;
+            }
+            match open_slot(req.id, &req.url) {
+                Ok((handle, window_id)) => {
+                    let deadline = (now + req.exec_timeout).min(req.overall_deadline);
+                    self.active.insert(
+                        req.id,
+                        ActiveHarvest {
+                            window_id,
+                            _handle: handle,
+                            tx: req.tx,
+                            deadline,
+                        },
+                    );
+                }
+                Err(err_json) => {
+                    let _ = req.tx.send(err_json.to_string());
+                }
+            }
+        }
+    }
+
+    fn complete(&mut self, id: u64, json: String) -> bool {
+        if let Some(slot) = self.active.remove(&id) {
+            let _ = slot.tx.send(json);
+            return true;
+        }
+        false
+    }
+
+    fn timeout(&mut self, id: u64) -> bool {
+        if let Some(slot) = self.active.remove(&id) {
+            let _ = slot.tx.send(HARVEST_ERR_TIMEOUT.to_string());
+            return true;
+        }
+        if let Some(pos) = self.queue.iter().position(|q| q.id == id) {
+            if let Some(req) = self.queue.remove(pos) {
+                let _ = req.tx.send(HARVEST_ERR_TIMEOUT.to_string());
+                return true;
+            }
+        }
+        false
+    }
+
+    fn close_window(&mut self, window_id: W) -> bool {
+        let id = self
+            .active
+            .iter()
+            .find_map(|(&id, s)| (s.window_id == window_id).then_some(id));
+        if let Some(id) = id {
+            if let Some(slot) = self.active.remove(&id) {
+                let _ = slot.tx.send(HARVEST_ERR_CLOSED.to_string());
+                return true;
+            }
+        }
+        false
+    }
+
+    fn expire_due(&mut self, now: Instant) -> usize {
+        let mut expired = 0;
+        let expired_ids: Vec<u64> = self
+            .active
+            .iter()
+            .filter_map(|(&id, s)| (s.deadline <= now).then_some(id))
+            .collect();
+        for id in expired_ids {
+            if let Some(slot) = self.active.remove(&id) {
+                let _ = slot.tx.send(HARVEST_ERR_TIMEOUT.to_string());
+                expired += 1;
+            }
+        }
+        let mut kept = VecDeque::with_capacity(self.queue.len());
+        while let Some(req) = self.queue.pop_front() {
+            if req.overall_deadline <= now {
+                let _ = req.tx.send(HARVEST_ERR_TIMEOUT.to_string());
+                expired += 1;
+            } else {
+                kept.push_back(req);
+            }
+        }
+        self.queue = kept;
+        expired
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.active
+            .values()
+            .map(|s| s.deadline)
+            .chain(self.queue.iter().map(|q| q.overall_deadline))
+            .min()
+    }
 }
 
 /// Sayfa yüklenince ekran verisini toplayıp Rust'a postalar.
 /// Gerçek Edge motoru = gerçek TLS parmak izi + JS + çerez = bot duvarları aşılır.
 const HARVEST_JS: &str = r#"(function(){
-  var sent=false,deb=null,obs=null,fb=null;
-  function countLinks(){
-    var n=0;
-    try{
-      var as=document.links;
-      for(var i=0;i<as.length;i++){
-        var a=as[i];
-        if(a.href&&a.href.indexOf('http')===0)n++;
-      }
-    }catch(e){}
-    return n;
-  }
+  try{ if(window!==window.top) return; }catch(e){ return; }
+  var sent=false;
   function collect(){
-    if(sent)return;
+    if(sent) return;
     sent=true;
-    if(deb){clearTimeout(deb);deb=null;}
-    if(fb){clearTimeout(fb);fb=null;}
-    if(obs){try{obs.disconnect();}catch(e){}obs=null;}
     try{
       var t=document.title||'';
       var tx='';
@@ -538,37 +684,6 @@ const HARVEST_BAD_EXT: [&str; 14] = [
     ".mp4", ".mp3", ".ico", ".woff",
 ];
 
-/// Minik percent-decode (fetch::dec private olduğu için burada — harvest /url?q= için).
-fn harvest_dec(s: &str) -> String {
-    fn hex(c: u8) -> Option<u8> {
-        match c {
-            b'0'..=b'9' => Some(c - b'0'),
-            b'a'..=b'f' => Some(c - b'a' + 10),
-            b'A'..=b'F' => Some(c - b'A' + 10),
-            _ => None,
-        }
-    }
-    let mut o = String::with_capacity(s.len());
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
-                o.push((h * 16 + l) as char);
-                i += 3;
-                continue;
-            }
-        }
-        if b[i] == b'+' {
-            o.push(' ');
-        } else {
-            o.push(b[i] as char);
-        }
-        i += 1;
-    }
-    o
-}
-
 /// HARVEST_JS çıktısından güvenli link listesi çıkarır.
 /// Şema: {title,text,meta,links:[{t,u}]} — duvar/consent sayfası boş döner.
 fn parse_harvest_links(json: &str) -> Vec<(String, String)> {
@@ -601,14 +716,14 @@ fn parse_harvest_links(json: &str) -> Vec<(String, String)> {
         if let Some(p) = u.find("/url?q=") {
             let art = &u[p + 7..];
             let son = art.find('&').unwrap_or(art.len());
-            u = harvest_dec(&art[..son]);
+            u = fetch::dec(&art[..son]);
         }
         // Yandex yönlendirmesini çöz (/r?...&u=GERÇEK&... — sadece yandex hostunda).
         if u.to_lowercase().contains("yandex.") {
             if let Some(p) = u.find("u=http") {
                 let art = &u[p + 2..];
                 let son = art.find('&').unwrap_or(art.len());
-                u = harvest_dec(&art[..son]);
+                u = fetch::dec(&art[..son]);
             }
         }
         if !(u.starts_with("http://") || u.starts_with("https://")) {
@@ -656,7 +771,7 @@ fn harvest_bos_neden(json: Option<&str>, etiket: &str) -> String {
 }
 
 /// Bloklu sayfa hasadı: gizli WebView ile render edip link toplar.
-/// Süre aşımı ana olay döngüsündeki `HarvestSlot.deadline` üzerinden yönetilir (uyuyan watchdog yok).
+/// Süre takibi ana olay döngüsünde (ControlFlow::WaitUntil) yapılır; uyuyan iş parçacığı bırakmaz.
 fn harvest_page_blocking(
     proxy: &EventLoopProxy<UserEvent>,
     url: String,
@@ -665,14 +780,15 @@ fn harvest_page_blocking(
 ) -> (Vec<(String, String)>, Option<String>) {
     let id = NEXT_HARVEST.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = std::sync::mpsc::channel();
+    let overall_deadline = Instant::now() + HARVEST_PAGE_QUEUE_BUDGET;
     let _ = proxy.send_event(UserEvent::HarvestReq {
         id,
         url,
         tx,
-        timeout: Duration::from_secs(14),
-        search_gen,
+        exec_timeout: HARVEST_PAGE_EXEC_TIMEOUT,
+        overall_deadline,
     });
-    match rx.recv_timeout(Duration::from_secs(15)) {
+    match rx.recv_timeout(HARVEST_PAGE_RECV_TIMEOUT) {
         Ok(json) => {
             let links = parse_harvest_links(&json);
             let neden = if links.is_empty() {
@@ -916,14 +1032,15 @@ fn run_agent(
                         } else {
                             let id = NEXT_HARVEST.fetch_add(1, Ordering::Relaxed);
                             let (tx, rx) = std::sync::mpsc::channel();
+                            let overall_deadline = Instant::now() + HARVEST_AGENT_QUEUE_BUDGET;
                             let _ = proxy.send_event(UserEvent::HarvestReq {
                                 id,
                                 url: u.to_string(),
                                 tx,
-                                timeout: Duration::from_secs(15),
-                                search_gen: None,
+                                exec_timeout: HARVEST_AGENT_EXEC_TIMEOUT,
+                                overall_deadline,
                             });
-                            match rx.recv_timeout(Duration::from_secs(20)) {
+                            match rx.recv_timeout(HARVEST_AGENT_RECV_TIMEOUT) {
                                 Ok(json) => {
                                     if evidence.len() < 10 {
                                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
@@ -1025,20 +1142,58 @@ fn run_agent(
     }
 }
 
+fn dispatch_queued_harvests(
+    harvest_pool: &mut HarvestPool<HarvestSlot, WindowId>,
+    event_loop: &EventLoopWindowTarget<UserEvent>,
+    proxy_loop: &EventLoopProxy<UserEvent>,
+    now: Instant,
+) {
+    harvest_pool.dispatch_ready(now, |id, url| {
+        let win = WindowBuilder::new()
+            .with_title("noral-hasat")
+            .with_visible(false)
+            .with_inner_size(LogicalSize::new(1280.0, 900.0))
+            .build(event_loop)
+            .map_err(|_| "{\"error\":\"pencere açılamadı\"}")?;
+        let window_id = win.id();
+        let px = proxy_loop.clone();
+        // Google URL'sinde çerez aşısı + hasat birlikte koşar.
+        let init = if url.contains("google.") {
+            format!("{GOOGLE_INIT}{HARVEST_JS}")
+        } else {
+            HARVEST_JS.to_string()
+        };
+        let view = WebViewBuilder::new()
+            .with_url(url)
+            .with_navigation_handler(|nav_url| fetch::validate_public_url(&nav_url).is_ok())
+            .with_initialization_script(&init)
+            .with_ipc_handler(move |req: wry::http::Request<String>| {
+                let body = req.body().clone();
+                if body.contains("\"title\"") || body.contains("\"error\"") {
+                    let _ = px.send_event(UserEvent::HarvestDone { id, json: body });
+                }
+            })
+            .build(&win)
+            .map_err(|_| "{\"error\":\"görünüm açılamadı\"}")?;
+        Ok((HarvestSlot { _view: view, _win: win }, window_id))
+    });
+}
+
 fn main() {
     // Açılışta model: kayıtlı varsa yüklenir, yoksa gömülü setle eğitilir.
     let state = Arc::new(Mutex::new(neural::load_or_train()));
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy: EventLoopProxy<UserEvent> = event_loop.create_proxy();
-    // Deneysel hasat yuvaları (ana döngüde yaşar, iş bitince ya da süre dolunca düşer).
-    let mut harvest_slots: HashMap<u64, HarvestSlot> = HashMap::new();
-    let mut latest_research_gen: u64 = 0;
+    // Deneysel hasat yuvaları + sınırlı FIFO kuyruk (ana döngüde yaşar, iş bitince düşer).
+    let mut harvest_pool: HarvestPool<HarvestSlot, WindowId> =
+        HarvestPool::new(HARVEST_MAX_ACTIVE, HARVEST_MAX_QUEUE);
 
     let window = WindowBuilder::new()
         .with_title("Nöral Web")
         .with_inner_size(LogicalSize::new(1360.0, 880.0))
         .build(&event_loop)
         .expect("pencere açılamadı");
+    let main_window_id = window.id();
 
     // Ana döngü için yedek tutamaç (IPC gövdesi proxy'yi taşır).
     let proxy_loop = proxy.clone();
@@ -1281,14 +1436,22 @@ fn main() {
         .expect("webview açılamadı");
 
     event_loop.run(move |event, event_loop, control_flow| {
+        if *control_flow != ControlFlow::Exit {
+            *control_flow = ControlFlow::Wait;
+        }
         match event {
             Event::NewEvents(StartCause::Init) => (),
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => (),
             Event::WindowEvent {
+                window_id,
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                *control_flow = ControlFlow::Exit;
-                return;
+                if window_id == main_window_id {
+                    *control_flow = ControlFlow::Exit;
+                } else if harvest_pool.close_window(window_id) {
+                    dispatch_queued_harvests(&mut harvest_pool, event_loop, &proxy_loop, Instant::now());
+                }
             }
             Event::UserEvent(UserEvent::ResearchResult(json)) => {
                 let js = format!("window.__noralPush({})", json);
@@ -1321,94 +1484,52 @@ fn main() {
                     );
                 }
             }
-            Event::UserEvent(UserEvent::CancelStaleHarvests { active_gen }) => {
-                latest_research_gen = latest_research_gen.max(active_gen);
-                harvest_slots.retain(|_, slot| {
-                    !slot
-                        .search_gen
-                        .map(|g| g < latest_research_gen)
-                        .unwrap_or(false)
-                });
-            }
-            // Deneysel hasatçı: gizli pencerede gerçek tarayıcıyla aç.
+            // Deneysel hasatçı: sınırlı FIFO kuyruk + en fazla 3 gizli pencere.
             Event::UserEvent(UserEvent::HarvestReq {
                 id,
                 url,
                 tx,
-                timeout,
-                search_gen,
+                exec_timeout,
+                overall_deadline,
             }) => {
-                if search_gen
-                    .map(|g| g < latest_research_gen)
-                    .unwrap_or(false)
-                {
-                    // Eski arama neslinden gelen istek: yuva açmadan bırak.
-                } else if fetch::validate_public_url(&url).is_err() {
+                if fetch::validate_public_url(&url).is_err() {
                     let _ = tx.send("{\"error\":\"geçersiz url\"}".to_string());
-                } else if harvest_slots.len() >= MAX_HARVEST_CONCURRENCY {
-                    let _ = tx.send("{\"error\":\"hasat yoğunluğu\"}".to_string());
-                } else if let Ok(win) = WindowBuilder::new()
-                    .with_title("noral-hasat")
-                    .with_visible(false)
-                    .with_inner_size(LogicalSize::new(1280.0, 900.0))
-                    .build(event_loop)
-                {
-                    let px = proxy_loop.clone();
-                    // Google URL'sinde çerez aşısı + hasat birlikte koşar.
-                    let init = if url.contains("google.") {
-                        format!("{GOOGLE_INIT}{HARVEST_JS}")
-                    } else {
-                        HARVEST_JS.to_string()
-                    };
-                    match WebViewBuilder::new()
-                        .with_url(&url)
-                        .with_navigation_handler(|nav_url| fetch::validate_public_url(&nav_url).is_ok())
-                        .with_initialization_script(&init)
-                        .with_ipc_handler(move |req: wry::http::Request<String>| {
-                            let body = req.body().clone();
-                            if body.contains("\"title\"") || body.contains("\"error\"") {
-                                let _ = px.send_event(UserEvent::HarvestDone { id, json: body });
-                            }
-                        })
-                        .build(&win)
-                    {
-                        Ok(view) => {
-                            harvest_slots.insert(
-                                id,
-                                HarvestSlot {
-                                    _win: win,
-                                    _view: view,
-                                    tx,
-                                    deadline: Instant::now() + timeout,
-                                    search_gen,
-                                },
-                            );
-                        }
-                        Err(_) => {
-                            let _ = tx.send("{\"error\":\"görünüm açılamadı\"}".to_string());
-                        }
-                    }
                 } else {
-                    let _ = tx.send("{\"error\":\"pencere açılamadı\"}".to_string());
+                    let now = Instant::now();
+                    harvest_pool.expire_due(now);
+                    let req = PendingHarvest {
+                        id,
+                        url,
+                        tx,
+                        exec_timeout,
+                        overall_deadline,
+                    };
+                    if harvest_pool.enqueue(req, now) {
+                        dispatch_queued_harvests(&mut harvest_pool, event_loop, &proxy_loop, now);
+                    }
                 }
             }
             Event::UserEvent(UserEvent::HarvestDone { id, json }) => {
-                if let Some(slot) = harvest_slots.remove(&id) {
-                    let _ = slot.tx.send(json);
+                if harvest_pool.complete(id, json) {
+                    dispatch_queued_harvests(&mut harvest_pool, event_loop, &proxy_loop, Instant::now());
+                }
+            }
+            Event::UserEvent(UserEvent::HarvestTimeout { id }) => {
+                if harvest_pool.timeout(id) {
+                    dispatch_queued_harvests(&mut harvest_pool, event_loop, &proxy_loop, Instant::now());
                 }
             }
             _ => (),
         }
-        expire_overdue_deadlines(
-            &mut harvest_slots,
-            Instant::now(),
-            |s| s.deadline,
-            |_, slot| {
-                let _ = slot.tx.send("{\"error\":\"hasat zaman aşımı\"}".to_string());
-            },
-        );
         if *control_flow != ControlFlow::Exit {
-            *control_flow = next_harvest_control_flow(&harvest_slots, |s| s.deadline);
+            let now = Instant::now();
+            if harvest_pool.expire_due(now) > 0 {
+                dispatch_queued_harvests(&mut harvest_pool, event_loop, &proxy_loop, now);
+            }
+            *control_flow = match harvest_pool.next_deadline() {
+                Some(deadline) => ControlFlow::WaitUntil(deadline),
+                None => ControlFlow::Wait,
+            };
         }
     });
 }
@@ -1497,252 +1618,223 @@ mod harvest_tests {
     }
 
     #[test]
-    fn hasat_kapisi_ve_oncelik() {
-        let empty_sources: Vec<String> = Vec::new();
-        // Hızlı modda (deep=false) hasat açık olsa bile sıfır iş üretilir.
-        assert!(plan_harvest_jobs("rust", &empty_sources, false, true).is_empty());
-        // Derin modda hasat kapalıysa (harvest=false) sıfır iş üretilir.
-        assert!(plan_harvest_jobs("rust", &empty_sources, true, false).is_empty());
-        // Derin + hasat açık: HTTP destekli motorlar önce, Startpage-H ve Mojeek-H sonra.
-        let jobs = plan_harvest_jobs("rust", &empty_sources, true, true);
-        let labels: Vec<&str> = jobs.iter().map(|j| j.etiket).collect();
+    fn hasat_turkce_utf8_yonlendirmeleri() {
+        // Google /url?q= ve Yandex u=http yönlendirmeleri çok baytlı Türkçe UTF-8 karakterleri korur.
+        let json = r#"{"title":"türkçe arama","text":"x","meta":"","links":[
+            {"t":"Google TR","u":"https://www.google.com/url?q=https%3A%2F%2Ftr.wikipedia.org%2Fwiki%2F%C4%B0stanbul_%C3%BCniversitesi_%C3%A7%C4%9F%C4%B1%C3%B6%C5%9F%C3%BC&sa=U"},
+            {"t":"Yandex TR","u":"https://yandex.com.tr/r?text=q&u=https%3A%2F%2Fornek.com%2F%C3%87%C4%9E%C4%B0%C3%96%C5%9E%C3%9C%2Ft%C3%BCrk%C3%A7e&l=x"}
+        ]}"#;
+        let links = parse_harvest_links(json);
+        assert_eq!(links.len(), 2);
         assert_eq!(
-            labels,
-            vec![
-                "Google-H",
-                "Yandex-H",
-                "Ecosia-H",
-                "Qwant-H",
-                "Startpage-H",
-                "Mojeek-H",
-            ]
+            links[0].1,
+            "https://tr.wikipedia.org/wiki/İstanbul_üniversitesi_çğıöşü"
         );
-        // HTTP kaynakları zaten dolu olan motorlar atlanır.
-        let partial = vec!["Google(10)".to_string(), "Ecosia(5)".to_string()];
-        let jobs2 = plan_harvest_jobs("rust", &partial, true, true);
-        let labels2: Vec<&str> = jobs2.iter().map(|j| j.etiket).collect();
-        assert_eq!(
-            labels2,
-            vec!["Yandex-H", "Qwant-H", "Startpage-H", "Mojeek-H"]
-        );
-        // Ajan Google hasadı yalnızca harvest_on && Google boşsa çalışır.
-        assert!(!should_harvest_agent_google(false, &empty_sources));
-        assert!(should_harvest_agent_google(true, &empty_sources));
-        assert!(!should_harvest_agent_google(true, &partial));
+        assert_eq!(links[1].1, "https://ornek.com/ÇĞİÖŞÜ/türkçe");
     }
 
     #[test]
-    fn hasat_kuyrugu_uc_yuva_siniri() {
-        use std::sync::atomic::AtomicUsize;
-
-        let jobs = plan_harvest_jobs("rust", &[], true, true);
-        assert_eq!(jobs.len(), 6);
-
-        let gen = AtomicU64::new(1);
-        let active = AtomicUsize::new(0);
-        let max_active = AtomicUsize::new(0);
-        let ran = AtomicUsize::new(0);
-
-        let outcomes = run_bounded_harvest_queue(jobs, &gen, 1, MAX_HARVEST_CONCURRENCY, |job| {
-            let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
-            max_active.fetch_max(cur, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(25));
-            ran.fetch_add(1, Ordering::SeqCst);
-            active.fetch_sub(1, Ordering::SeqCst);
-            (
-                vec![(
-                    format!("{} sonuc", job.etiket),
-                    format!("https://example.com/{}", job.etiket),
-                )],
-                None,
-            )
-        });
-
-        assert_eq!(ran.load(Ordering::SeqCst), 6);
-        assert_eq!(outcomes.len(), 6);
-        assert!(
-            max_active.load(Ordering::SeqCst) <= MAX_HARVEST_CONCURRENCY,
-            "eşzamanlı hasat 3 sınırını aştı: {}",
-            max_active.load(Ordering::SeqCst)
-        );
-        assert_eq!(max_active.load(Ordering::SeqCst), MAX_HARVEST_CONCURRENCY);
-        // Sonuçlar öncelik sırasını korur.
-        let labels: Vec<&str> = outcomes.iter().map(|o| o.etiket).collect();
-        assert_eq!(
-            labels,
-            vec![
-                "Google-H",
-                "Yandex-H",
-                "Ecosia-H",
-                "Qwant-H",
-                "Startpage-H",
-                "Mojeek-H",
-            ]
-        );
+    fn hasat_js_ust_cerceve_ve_tek_gonderim_korumasi() {
+        assert!(HARVEST_JS.contains("window!==window.top"));
+        assert!(HARVEST_JS.contains("var sent=false"));
+        assert!(HARVEST_JS.contains("if(sent) return;"));
     }
 
     #[test]
-    fn hasat_nesil_degisince_iptal_edilir() {
-        use std::sync::atomic::AtomicUsize;
-
-        let jobs = plan_harvest_jobs("rust", &[], true, true);
-        let gen = AtomicU64::new(1);
-        let started = AtomicUsize::new(0);
-        let (tx, rx) = std::sync::mpsc::channel();
-
-        let outcomes = std::thread::scope(|s| {
-            let gen_ref = &gen;
-            let started_ref = &started;
-            let handle = s.spawn(move || {
-                run_bounded_harvest_queue(jobs, gen_ref, 1, MAX_HARVEST_CONCURRENCY, |job| {
-                    started_ref.fetch_add(1, Ordering::SeqCst);
-                    let _ = tx.send(job.etiket);
-                    std::thread::sleep(Duration::from_millis(40));
-                    (
-                        vec![("T".to_string(), format!("https://example.com/{}", job.etiket))],
-                        None,
-                    )
-                })
-            });
-            // İlk iş başladıktan sonra yeni sorgu nesline geç.
-            let _ = rx.recv_timeout(Duration::from_secs(2));
-            gen.store(2, Ordering::SeqCst);
-            handle.join().unwrap()
-        });
-
-        assert!(outcomes.is_empty(), "eski nesil sonucu yayınlanmamalı");
-        assert!(
-            started.load(Ordering::SeqCst) <= MAX_HARVEST_CONCURRENCY,
-            "kuyruktaki işler yeni nesilden sonra başlatılmamalı: {}",
-            started.load(Ordering::SeqCst)
-        );
-    }
-
-    #[test]
-    fn hasat_zaman_asimi_olay_dongusu_temizligi() {
-        struct MockSlot {
-            deadline: Instant,
-            tx: std::sync::mpsc::Sender<String>,
-        }
-
+    fn hasat_alti_motor_kuyruk_ve_fifo_bosaltma() {
         let now = Instant::now();
-        let (tx1, rx1) = std::sync::mpsc::channel();
-        let (tx2, rx2) = std::sync::mpsc::channel();
-        let mut slots: HashMap<u64, MockSlot> = HashMap::new();
-        slots.insert(
-            1,
-            MockSlot {
-                deadline: now - Duration::from_millis(10),
-                tx: tx1,
-            },
-        );
-        let future_deadline = now + Duration::from_secs(5);
-        slots.insert(
-            2,
-            MockSlot {
-                deadline: future_deadline,
-                tx: tx2,
-            },
-        );
+        let mut pool: HarvestPool<u64, u64> = HarvestPool::new(HARVEST_MAX_ACTIVE, HARVEST_MAX_QUEUE);
+        let mut rxs = Vec::new();
+        let mut started = Vec::new();
 
-        let expired = expire_overdue_deadlines(
-            &mut slots,
+        // 6 motor aynı anda düşer: 3 aktif, 3 kuyrukta, hiç yoğunluk reddi yok.
+        for id in 1..=6u64 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            rxs.push((id, rx));
+            assert!(pool.enqueue(
+                PendingHarvest {
+                    id,
+                    url: format!("https://engine{id}.example/search"),
+                    tx,
+                    exec_timeout: HARVEST_PAGE_EXEC_TIMEOUT,
+                    overall_deadline: now + HARVEST_PAGE_QUEUE_BUDGET,
+                },
+                now,
+            ));
+            pool.dispatch_ready(now, |slot_id, _| {
+                started.push(slot_id);
+                Ok((slot_id, slot_id + 100))
+            });
+        }
+        assert_eq!(started, vec![1, 2, 3]);
+        assert_eq!(pool.active.len(), 3);
+        assert_eq!(pool.queue.len(), 3);
+
+        // İlk 3 tamamlandıkça 4, 5, 6 FIFO sırayla başlar.
+        for done_id in 1..=3u64 {
+            let t = now + Duration::from_secs(done_id);
+            assert!(pool.complete(done_id, format!("{{\"title\":\"ok-{done_id}\"}}")));
+            pool.dispatch_ready(t, |slot_id, _| {
+                started.push(slot_id);
+                Ok((slot_id, slot_id + 100))
+            });
+        }
+        assert_eq!(started, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(pool.active.len(), 3);
+        assert!(pool.queue.is_empty());
+
+        for done_id in 4..=6u64 {
+            assert!(pool.complete(done_id, format!("{{\"title\":\"ok-{done_id}\"}}")));
+        }
+        assert!(pool.active.is_empty());
+        assert!(pool.next_deadline().is_none());
+
+        for (id, rx) in rxs {
+            let msg = rx.try_recv().expect("tüm 6 motor yanıt almalı");
+            assert_eq!(msg, format!("{{\"title\":\"ok-{id}\"}}"));
+            assert!(!msg.contains("hasat yoğunluğu"));
+        }
+    }
+
+    #[test]
+    fn hasat_kuyruk_limiti_asildiginda_reddeder() {
+        let now = Instant::now();
+        let mut pool: HarvestPool<u64, u64> = HarvestPool::new(3, 2);
+        for id in 1..=5u64 {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            assert!(pool.enqueue(
+                PendingHarvest {
+                    id,
+                    url: format!("https://e{id}.example"),
+                    tx,
+                    exec_timeout: Duration::from_secs(14),
+                    overall_deadline: now + Duration::from_secs(28),
+                },
+                now,
+            ));
+            pool.dispatch_ready(now, |slot_id, _| Ok((slot_id, slot_id + 100)));
+        }
+        assert_eq!(pool.active.len(), 3);
+        assert_eq!(pool.queue.len(), 2);
+
+        // 6. istek (3 aktif + 2 kuyruk doluyken) temiz biçimde hasat yoğunluğu ile reddedilir.
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(!pool.enqueue(
+            PendingHarvest {
+                id: 6,
+                url: "https://overflow.example".to_string(),
+                tx,
+                exec_timeout: Duration::from_secs(14),
+                overall_deadline: now + Duration::from_secs(28),
+            },
             now,
-            |s| s.deadline,
-            |_, slot| {
-                let _ = slot.tx.send("{\"error\":\"hasat zaman aşımı\"}".to_string());
-            },
-        );
-        assert_eq!(expired, 1);
-        assert_eq!(slots.len(), 1);
-        assert!(slots.contains_key(&2));
-        let msg = rx1.try_recv().expect("süresi dolan yuva bildirilmeli");
-        assert_eq!(harvest_bos_neden(Some(&msg), "Google-H"), "Google-H(zaman-aşımı)");
-        assert!(rx2.try_recv().is_err());
-
-        // Kalan yuva için ControlFlow::WaitUntil en erken son tarihe ayarlanır.
-        assert_eq!(
-            next_harvest_control_flow(&slots, |s| s.deadline),
-            ControlFlow::WaitUntil(future_deadline)
-        );
-
-        // Tüm yuvalar bitince ControlFlow::Wait'e dönülür.
-        let expired2 = expire_overdue_deadlines(
-            &mut slots,
-            future_deadline + Duration::from_millis(1),
-            |s| s.deadline,
-            |_, slot| {
-                let _ = slot.tx.send("{\"error\":\"hasat zaman aşımı\"}".to_string());
-            },
-        );
-        assert_eq!(expired2, 1);
-        assert!(slots.is_empty());
-        assert_eq!(
-            next_harvest_control_flow(&slots, |s| s.deadline),
-            ControlFlow::Wait
-        );
+        ));
+        assert_eq!(rx.try_recv().unwrap(), HARVEST_ERR_BUSY);
     }
 
     #[test]
-    fn hasat_js_ve_ui_sozlesmesi() {
-        assert!(HARVEST_JS.contains("MutationObserver"));
-        assert!(HARVEST_JS.contains("300"));
-        assert!(HARVEST_JS.contains("6000"));
-        assert!(HARVEST_JS.contains("if(sent)return;"));
-        assert!(!HARVEST_JS.contains("2000"));
-        assert!(!HARVEST_JS.contains("3000"));
-        assert!(!HARVEST_JS.contains("12000"));
-        assert!(SHELL_HTML.contains("cmd:\"research\",query:q,depth:DEPTH,apx:APX,harvest:HST"));
+    fn hasat_zaman_asimi_ve_gizli_pencere_kapanisi_sonrakini_baslatir() {
+        let now = Instant::now();
+        let mut pool: HarvestPool<u64, u64> = HarvestPool::new(3, 4);
+        let mut rxs = HashMap::new();
+        let mut started = Vec::new();
+
+        for id in 1..=5u64 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            rxs.insert(id, rx);
+            // 5. işin kuyruk süresi kısa olsun (5 sn), diğerleri normal.
+            let overall = if id == 5 {
+                now + Duration::from_secs(5)
+            } else {
+                now + Duration::from_secs(28)
+            };
+            let exec = if id == 1 {
+                Duration::from_secs(4)
+            } else {
+                Duration::from_secs(14)
+            };
+            assert!(pool.enqueue(
+                PendingHarvest {
+                    id,
+                    url: format!("https://e{id}.example"),
+                    tx,
+                    exec_timeout: exec,
+                    overall_deadline: overall,
+                },
+                now,
+            ));
+            pool.dispatch_ready(now, |slot_id, _| {
+                started.push(slot_id);
+                Ok((slot_id, slot_id + 100))
+            });
+        }
+        assert_eq!(started, vec![1, 2, 3]);
+        assert_eq!(pool.next_deadline(), Some(now + Duration::from_secs(4)));
+
+        // Gizli pencere (window_id = 102, id = 2) kapanırsa sadece 2 düşer ve 4 hemen başlar.
+        assert!(pool.close_window(102));
+        pool.dispatch_ready(now + Duration::from_secs(1), |slot_id, _| {
+            started.push(slot_id);
+            Ok((slot_id, slot_id + 100))
+        });
+        assert_eq!(rxs[&2].try_recv().unwrap(), HARVEST_ERR_CLOSED);
+        assert_eq!(started, vec![1, 2, 3, 4]);
+        assert_eq!(pool.active.len(), 3);
+
+        // t = 5sn'de 1 (aktif, 4sn) ve 5 (kuyrukta, 5sn) ikisi birden süre aşımına uğrar.
+        let expired = pool.expire_due(now + Duration::from_secs(5));
+        assert_eq!(expired, 2);
+        assert_eq!(rxs[&1].try_recv().unwrap(), HARVEST_ERR_TIMEOUT);
+        assert_eq!(rxs[&5].try_recv().unwrap(), HARVEST_ERR_TIMEOUT);
+        assert_eq!(pool.active.len(), 2);
+        assert!(pool.queue.is_empty());
+
+        // Kalan 3 ve 4 tamamlanınca next_deadline None olur (boşta zamanlayıcı kalmaz).
+        assert!(pool.complete(3, "{\"title\":\"ok3\"}".to_string()));
+        assert!(pool.complete(4, "{\"title\":\"ok4\"}".to_string()));
+        assert!(pool.next_deadline().is_none());
     }
 
     #[test]
-    fn hasat_birlestirme_ve_zenginlestirme() {
-        let mut cands = vec![research::Candidate {
-            title: "Mevcut".into(),
-            url: "https://example.com/0".into(),
-            snippet: "s".into(),
-            source: "ddg".into(),
-            depth: 0,
-            page: String::new(),
-        }];
-        let mut sources = vec!["DuckDuckGo(1)".to_string()];
-        let mut silent = vec!["Google-H".to_string(), "Yandex-H".to_string()];
+    fn hasat_explicit_timeout_ve_pencere_hatasinda_kuyruk_devam_eder() {
+        let now = Instant::now();
+        let mut pool: HarvestPool<u64, u64> = HarvestPool::new(1, 3);
+        let mut rxs = HashMap::new();
+        for id in 1..=3u64 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            rxs.insert(id, rx);
+            assert!(pool.enqueue(
+                PendingHarvest {
+                    id,
+                    url: format!("https://e{id}.example"),
+                    tx,
+                    exec_timeout: Duration::from_secs(14),
+                    overall_deadline: now + Duration::from_secs(28),
+                },
+                now,
+            ));
+        }
+        pool.dispatch_ready(now, |slot_id, _| Ok((slot_id, slot_id + 100)));
+        assert_eq!(pool.active.len(), 1);
+        assert_eq!(pool.queue.len(), 2);
 
-        // Boş hasat yeni aday eklemez (gereksiz ikinci yayın yok), ama hata izini kaydeder.
-        let added_empty = merge_harvest_outcomes(
-            &mut cands,
-            &mut sources,
-            &mut silent,
-            vec![HarvestOutcome {
-                etiket: "Yandex-H",
-                kaynak: "harvest-yandex",
-                links: Vec::new(),
-                neden: Some("Yandex-H(duvar)".to_string()),
-            }],
+        // Açık timeout(1) yuvayı boşaltır; 2. iş pencere hatası verirse 3. işe geçilir.
+        assert!(pool.timeout(1));
+        pool.dispatch_ready(now + Duration::from_secs(1), |slot_id, _| {
+            if slot_id == 2 {
+                Err("{\"error\":\"pencere açılamadı\"}")
+            } else {
+                Ok((slot_id, slot_id + 100))
+            }
+        });
+        assert_eq!(rxs[&1].try_recv().unwrap(), HARVEST_ERR_TIMEOUT);
+        assert_eq!(
+            rxs[&2].try_recv().unwrap(),
+            "{\"error\":\"pencere açılamadı\"}"
         );
-        assert_eq!(added_empty, 0);
-        assert_eq!(cands.len(), 1);
-        assert!(silent.contains(&"Yandex-H(duvar)".to_string()));
-
-        // Dolu hasat yeni adayları ekler, sources'a yazar ve etiketi silent'tan temizler.
-        let added = merge_harvest_outcomes(
-            &mut cands,
-            &mut sources,
-            &mut silent,
-            vec![HarvestOutcome {
-                etiket: "Google-H",
-                kaynak: "harvest-google",
-                links: vec![
-                    ("A".to_string(), "https://example.com/a".to_string()),
-                    ("B".to_string(), "https://example.com/b".to_string()),
-                ],
-                neden: None,
-            }],
-        );
-        assert_eq!(added, 2);
-        assert_eq!(cands.len(), 3);
-        assert!(sources.contains(&"Google-H(2)".to_string()));
-        assert!(!silent.iter().any(|s| s == "Google-H"));
+        assert_eq!(pool.active.len(), 1);
+        assert!(pool.active.contains_key(&3));
+        assert!(pool.queue.is_empty());
     }
 
     #[test]

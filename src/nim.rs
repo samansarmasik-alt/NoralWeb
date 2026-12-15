@@ -62,8 +62,21 @@ pub fn ensure_secure_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Dizini sahip-özel izinlerle oluşturur (Unix'te 0700) ve mevcut izinleri sıkılaştırır.
-pub fn ensure_secure_dir(dir: &Path) -> std::io::Result<()> {
-    ensure_private_dir(dir)
+pub fn ensure_secure_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    Ok(())
 }
 
 /// Platform veri dizini: Windows'ta %APPDATA%/NoralWeb, Linux'ta $HOME/.config/NoralWeb.
@@ -79,7 +92,7 @@ pub fn appdata_dir() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        // Linux/macOS'ta APPDATA yoktur; XDG karşılığı $HOME/.config/NoralWeb (0o700 ile oluşturmayı dene).
+        // Linux/macOS'ta APPDATA yoktur; XDG karşılığı $HOME/.config/NoralWeb.
         let taban = std::env::var("HOME")
             .ok()
             .filter(|s| !s.is_empty())
