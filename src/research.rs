@@ -96,42 +96,104 @@ pub fn fold_tr(s: &str) -> String {
             'ö' | 'Ö' => o.push('o'),
             'ş' | 'Ş' => o.push('s'),
             'ü' | 'Ü' => o.push('u'),
+            c if c.is_ascii() => o.push(c.to_ascii_lowercase()),
             _ => o.push(c.to_lowercase().next().unwrap_or(c)),
         }
     }
     o
 }
 
-/// Karakter uzaklığı: Damerau-OSA (bitişik harf takası 1 sayılır: "pyhton"→"python").
-/// Kısa tokenlar için tam matris.
-pub fn lev(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
+const LEV_STACK_MAX: usize = 63;
+
+struct LevScratch {
+    stack_prev2: [usize; LEV_STACK_MAX + 1],
+    stack_prev1: [usize; LEV_STACK_MAX + 1],
+    stack_curr: [usize; LEV_STACK_MAX + 1],
+    prev2: Vec<usize>,
+    prev1: Vec<usize>,
+    curr: Vec<usize>,
+}
+
+impl Default for LevScratch {
+    fn default() -> Self {
+        Self {
+            stack_prev2: [0; LEV_STACK_MAX + 1],
+            stack_prev1: [0; LEV_STACK_MAX + 1],
+            stack_curr: [0; LEV_STACK_MAX + 1],
+            prev2: Vec::new(),
+            prev1: Vec::new(),
+            curr: Vec::new(),
+        }
+    }
+}
+
+fn lev_rows<'a>(
+    a: &[char],
+    b: &[char],
+    mut prev2: &'a mut [usize],
+    mut prev1: &'a mut [usize],
+    mut curr: &'a mut [usize],
+) -> usize {
+    let m = b.len();
+    for (j, slot) in prev1.iter_mut().enumerate().take(m + 1) {
+        *slot = j;
+    }
+    for i in 1..=a.len() {
+        curr[0] = i;
+        let ai = a[i - 1];
+        for j in 1..=m {
+            let sub = prev1[j - 1] + usize::from(ai != b[j - 1]);
+            let mut best = sub.min(prev1[j] + 1).min(curr[j - 1] + 1);
+            if i > 1 && j > 1 && ai == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(prev2[j - 2] + 1);
+            }
+            curr[j] = best;
+        }
+        std::mem::swap(&mut prev2, &mut prev1);
+        std::mem::swap(&mut prev1, &mut curr);
+    }
+    prev1[m]
+}
+
+fn lev_chars(a: &[char], b: &[char], scratch: &mut LevScratch) -> usize {
     if a.is_empty() {
         return b.len();
     }
     if b.is_empty() {
         return a.len();
     }
-    let (n, m) = (a.len(), b.len());
-    let mut d = vec![vec![0usize; m + 1]; n + 1];
-    for (i, row) in d.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, cell) in d[0].iter_mut().enumerate() {
-        *cell = j;
-    }
-    for i in 1..=n {
-        for j in 1..=m {
-            let sub = d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
-            let mut best = sub.min(d[i - 1][j] + 1).min(d[i][j - 1] + 1);
-            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                best = best.min(d[i - 2][j - 2] + 1);
-            }
-            d[i][j] = best;
+    let row_len = b.len() + 1;
+    if b.len() <= LEV_STACK_MAX {
+        lev_rows(
+            a,
+            b,
+            &mut scratch.stack_prev2[..row_len],
+            &mut scratch.stack_prev1[..row_len],
+            &mut scratch.stack_curr[..row_len],
+        )
+    } else {
+        if scratch.prev2.len() < row_len {
+            scratch.prev2.resize(row_len, 0);
+            scratch.prev1.resize(row_len, 0);
+            scratch.curr.resize(row_len, 0);
         }
+        lev_rows(
+            a,
+            b,
+            &mut scratch.prev2[..row_len],
+            &mut scratch.prev1[..row_len],
+            &mut scratch.curr[..row_len],
+        )
     }
-    d[n][m]
+}
+
+/// Karakter uzaklığı: Damerau-OSA (bitişik harf takası 1 sayılır: "pyhton"→"python").
+/// Kısa tokenlar için yığın tamponlu kayan satırlar, uzun tokenlar için yeniden kullanılabilir vektör.
+pub fn lev(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let mut scratch = LevScratch::default();
+    lev_chars(&a_chars, &b_chars, &mut scratch)
 }
 
 /// Katlanmış benzerlik 0..1 (1 = aynı).
@@ -145,38 +207,93 @@ pub fn sim(a: &str, b: &str) -> f64 {
     1.0 - lev(&fa, &fb) as f64 / m as f64
 }
 
+fn char_len(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.chars().count()
+    }
+}
+
+fn fuzzy_cov_folded_parts(query_terms: &[String], parts: &[&str]) -> f64 {
+    if query_terms.is_empty() {
+        return 0.0;
+    }
+    let mut toks: Vec<(&str, usize)> = Vec::new();
+    for part in parts {
+        for tok in part
+            .split(|ch: char| !ch.is_alphanumeric())
+            .filter(|s| !s.is_empty())
+        {
+            toks.push((tok, char_len(tok)));
+        }
+    }
+    if toks.is_empty() {
+        return 0.0;
+    }
+    let q_chars: Vec<Vec<char>> = query_terms.iter().map(|q| q.chars().collect()).collect();
+    let mut scratch = LevScratch::default();
+    let mut tok_buf: Vec<char> = Vec::new();
+    let mut top = 0.0;
+    for (q, qc) in query_terms.iter().zip(&q_chars) {
+        let ql = qc.len();
+        let mut best = 0.0;
+        for &(t, tl) in &toks {
+            if t == q.as_str() {
+                best = 1.0;
+                break;
+            }
+            // Uzunluk farkı büyükse lev'e girme (hız + yanlış pozitif freni).
+            let m = ql.max(tl);
+            if m > 2 * (ql.min(tl) + 1) {
+                continue;
+            }
+            // Üst sınır mevcut en iyiyi geçemiyorsa lev'i atla.
+            if 1.0 - (ql.abs_diff(tl) as f64 / m as f64) <= best {
+                continue;
+            }
+            tok_buf.clear();
+            tok_buf.extend(t.chars());
+            let s = 1.0 - lev_chars(qc, &tok_buf, &mut scratch) as f64 / m as f64;
+            if s > best {
+                best = s;
+                if best == 1.0 {
+                    break;
+                }
+            }
+        }
+        top += best;
+    }
+    top / query_terms.len() as f64
+}
+
 /// Sorgu terimlerinin metindeki en iyi bulanık karşılığı (0..1 ortalama).
 /// Katlama sonrası birebirler 1.0 alır; 1-2 harf farklılar 0.8+ ile yakalanır.
 pub fn fuzzy_cov(query_terms: &[String], text: &str) -> f64 {
     if query_terms.is_empty() {
         return 0.0;
     }
-    let toks: Vec<String> = fold_tr(text)
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .collect();
-    if toks.is_empty() {
-        return 0.0;
-    }
-    let mut top = 0.0;
-    for q in query_terms {
-        let mut best = 0.0;
-        for t in &toks {
-            // Uzunluk farkı büyükse lev'e girme (hız + yanlış pozitif freni).
-            let (ql, tl) = (q.chars().count(), t.chars().count());
-            if ql.max(tl) > 2 * (ql.min(tl) + 1) {
-                continue;
-            }
-            let m = ql.max(tl);
-            let s = 1.0 - lev(q, t) as f64 / m as f64;
-            if s > best {
-                best = s;
-            }
+    let folded = fold_tr(text);
+    fuzzy_cov_folded_parts(query_terms, &[folded.as_str()])
+}
+
+struct QueryTf<'a> {
+    tf: HashMap<&'a str, f64>,
+    norm: f64,
+}
+
+impl<'a> QueryTf<'a> {
+    fn new(query_terms: &'a [String]) -> Self {
+        let mut tf: HashMap<&'a str, f64> = HashMap::with_capacity(query_terms.len());
+        for t in query_terms {
+            *tf.entry(t.as_str()).or_insert(0.0) += 1.0;
         }
-        top += best;
+        let qn: f64 = tf.values().map(|v| v * v).sum();
+        Self {
+            tf,
+            norm: qn.sqrt(),
+        }
     }
-    top / query_terms.len() as f64
 }
 
 impl NeuralRank {
@@ -214,64 +331,70 @@ impl NeuralRank {
         }
     }
 
-    fn term_hits(query_terms: &[String], text: &str) -> f64 {
-        let t = fold_tr(text);
+    fn term_hits_folded(query_terms: &[String], folded_text: &str) -> f64 {
         query_terms
             .iter()
             .map(|q| {
-                let hits = t.matches(q.as_str()).count() as f64;
+                let hits = folded_text.matches(q.as_str()).count() as f64;
                 hits / (hits + 1.2)
             })
             .sum()
     }
 
-    fn tf(text: &str) -> HashMap<String, f64> {        let mut m = HashMap::new();
-        for tok in tokenize(text) {
-            *m.entry(tok).or_insert(0.0) += 1.0;
-        }
-        m
-    }
-
-    pub fn cosine(query_terms: &[String], text: &str) -> f64 {
-        let doc = Self::tf(text);
-        if doc.is_empty() || query_terms.is_empty() {
+    fn cosine_folded_parts(qtf: &QueryTf<'_>, parts: &[&str]) -> f64 {
+        if qtf.tf.is_empty() || qtf.norm == 0.0 {
             return 0.0;
         }
-        let mut qtf: HashMap<&String, f64> = HashMap::new();
-        for t in query_terms {
-            *qtf.entry(t).or_insert(0.0) += 1.0;
+        let mut doc: HashMap<&str, f64> = HashMap::new();
+        for part in parts {
+            for tok in part
+                .split(|ch: char| !ch.is_alphanumeric())
+                .filter(|s| char_len(s) > 2)
+            {
+                *doc.entry(tok).or_insert(0.0) += 1.0;
+            }
         }
-        let mut dot = 0.0;
-        let mut qn = 0.0;
+        if doc.is_empty() {
+            return 0.0;
+        }
         let mut dn = 0.0;
-        for v in qtf.values() {
-            qn += v * v;
-        }
         for v in doc.values() {
             dn += v * v;
         }
-        for (t, qv) in &qtf {
-            if let Some(dv) = doc.get(*t) {
+        if dn == 0.0 {
+            return 0.0;
+        }
+        let mut dot = 0.0;
+        for (t, qv) in &qtf.tf {
+            if let Some(dv) = doc.get(t) {
                 dot += qv * dv;
             }
         }
-        if qn == 0.0 || dn == 0.0 {
-            0.0
-        } else {
-            dot / (qn.sqrt() * dn.sqrt())
+        dot / (qtf.norm * dn.sqrt())
+    }
+
+    pub fn cosine(query_terms: &[String], text: &str) -> f64 {
+        if query_terms.is_empty() {
+            return 0.0;
         }
+        let folded = fold_tr(text);
+        let qtf = QueryTf::new(query_terms);
+        Self::cosine_folded_parts(&qtf, &[folded.as_str()])
     }
 }
 
 impl RankEngine for NeuralRank {
     fn score(&self, query_terms: &[String], c: &Candidate) -> (f64, f64) {
-        let title = Self::term_hits(query_terms, &c.title) * 2.0;
-        let body = Self::term_hits(query_terms, &c.snippet);
+        let title_folded = fold_tr(&c.title);
+        let snip_folded = fold_tr(&c.snippet);
+        let parts = [title_folded.as_str(), snip_folded.as_str()];
+        let title = Self::term_hits_folded(query_terms, &title_folded) * 2.0;
+        let body = Self::term_hits_folded(query_terms, &snip_folded);
         // Bulanık kapı: 1-2 harf farklı yazımlar (typo, körüksüz Türkçe) skora girer.
-        let fuzzy = fuzzy_cov(query_terms, &format!("{} {}", c.title, c.snippet)) * 2.0;
+        let fuzzy = fuzzy_cov_folded_parts(query_terms, &parts) * 2.0;
         let bm25 = title + body + fuzzy;
-        let combined = format!("{} {}", c.title, c.snippet);
-        let cos = Self::cosine(query_terms, &combined);
+        let qtf = QueryTf::new(query_terms);
+        let cos = Self::cosine_folded_parts(&qtf, &parts);
         (bm25, cos)
     }
 }
@@ -280,23 +403,31 @@ impl RankEngine for NeuralRank {
 pub fn tokenize(q: &str) -> Vec<String> {
     fold_tr(q)
         .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|s| s.chars().count() > 2)
+        .filter(|s| char_len(s) > 2)
         .map(|s| s.to_string())
         .collect()
 }
 
-/// Normalize: katlanmış küçük harf, ayraçlar tek boşluk.
-pub fn normalize(s: &str) -> String {
-    fold_tr(s)
+fn normalize_folded(folded: &str) -> String {
+    folded
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
 }
 
+fn squished_folded(folded: &str) -> String {
+    folded.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Normalize: katlanmış küçük harf, ayraçlar tek boşluk.
+pub fn normalize(s: &str) -> String {
+    normalize_folded(&fold_tr(s))
+}
+
 /// Bitişik: katlanmış alfanümerik ("Berkcan Özbalcı" → "berkcanozbalci").
 pub fn squished(s: &str) -> String {
-    fold_tr(s).chars().filter(|c| c.is_alphanumeric()).collect()
+    squished_folded(&fold_tr(s))
 }
 
 /// Skorla + nöral ağdan geçir + sırala + MMR çeşitlendir.
@@ -326,22 +457,42 @@ pub fn rank<E: RankEngine>(
     }
 
     // 2. tur: nöral iz + birleşim (12 öznitelik)
-    let qnorm = normalize(query);
-    let qsq = squished(query);
+    let q_folded = fold_tr(query);
+    let qnorm = normalize_folded(&q_folded);
+    let qsq = squished_folded(&q_folded);
+    let qsq_chars = char_len(&qsq);
+    let need_sq = !qnorm.is_empty() || qsq_chars >= 4;
+    let qtf = QueryTf::new(&terms);
     let mut scored: Vec<Ranked> = raws
         .into_iter()
         .map(|(c, bm25, cos, auth)| {
-            let (title_cov, snip_cov) = if terms.is_empty() {
-                (0.0, 0.0)
+            let title_folded = fold_tr(&c.title);
+            let snip_folded = if terms.is_empty() {
+                String::new()
             } else {
-                let t = fold_tr(&c.title);
-                let s = fold_tr(&c.snippet);
-                (
-                    terms.iter().filter(|q| t.contains(q.as_str())).count() as f64
-                        / terms.len() as f64,
-                    terms.iter().filter(|q| s.contains(q.as_str())).count() as f64
-                        / terms.len() as f64,
-                )
+                fold_tr(&c.snippet)
+            };
+            let (title_cov, snip_cov, all_terms) = if terms.is_empty() {
+                (0.0, 0.0, 0.0)
+            } else {
+                let mut tc = 0usize;
+                let mut sc = 0usize;
+                let mut ac = 0usize;
+                for q in &terms {
+                    let in_t = title_folded.contains(q.as_str());
+                    let in_s = snip_folded.contains(q.as_str());
+                    if in_t {
+                        tc += 1;
+                    }
+                    if in_s {
+                        sc += 1;
+                    }
+                    if in_t || in_s {
+                        ac += 1;
+                    }
+                }
+                let n = terms.len() as f64;
+                (tc as f64 / n, sc as f64 / n, ac as f64 / n)
             };
             let total_len = (c.title.len() + c.snippet.len()) as f64;
             let concise = 1.0 - (total_len.min(2000.0) / 2000.0);
@@ -353,15 +504,23 @@ pub fn rank<E: RankEngine>(
             let page_cos = if c.page.is_empty() || terms.is_empty() {
                 0.0
             } else {
-                NeuralRank::cosine(&terms, &c.page)
+                let page_folded = fold_tr(&c.page);
+                NeuralRank::cosine_folded_parts(&qtf, &[page_folded.as_str()])
             };
             // İSİM AYIRT EDİCİLER (Berkcan Özbalci vs Berkcan Ozan dersi):
-            let title_norm = normalize(&c.title);
-            let exact = if !qnorm.is_empty()
-                && (title_norm.contains(&qnorm)
-                    || squished(&c.title).contains(&qsq)
-                    || squished(&c.url).contains(&qsq))
-            {
+            let title_norm = normalize_folded(&title_folded);
+            let sq_match = if need_sq {
+                let title_sq = squished_folded(&title_folded);
+                if title_sq.contains(&qsq) {
+                    true
+                } else {
+                    let url_sq = squished(&c.url);
+                    url_sq.contains(&qsq)
+                }
+            } else {
+                false
+            };
+            let exact = if !qnorm.is_empty() && (title_norm.contains(&qnorm) || sq_match) {
                 1.0
             } else {
                 0.0
@@ -370,16 +529,7 @@ pub fn rank<E: RankEngine>(
                 Some(last) if title_norm.contains(last.as_str()) => 1.0,
                 _ => 0.0,
             };
-            let all_terms = if terms.is_empty() {
-                0.0
-            } else {
-                let hay = format!("{} {}", fold_tr(&c.title), fold_tr(&c.snippet));
-                terms.iter().filter(|q| hay.contains(q.as_str())).count() as f64
-                    / terms.len() as f64
-            };
-            let handle = if qsq.chars().count() >= 4
-                && (squished(&c.title).contains(&qsq) || squished(&c.url).contains(&qsq))
-            {
+            let handle = if qsq_chars >= 4 && sq_match {
                 1.0
             } else {
                 0.0
@@ -631,5 +781,186 @@ mod tests {
             r[0].detail.neural,
             r[1].detail.neural
         );
+    }
+
+    fn lev_reference_2d(a: &str, b: &str) -> usize {
+        let a: Vec<char> = a.chars().collect();
+        let b: Vec<char> = b.chars().collect();
+        if a.is_empty() {
+            return b.len();
+        }
+        if b.is_empty() {
+            return a.len();
+        }
+        let (n, m) = (a.len(), b.len());
+        let mut d = vec![vec![0usize; m + 1]; n + 1];
+        for i in 0..=n {
+            d[i][0] = i;
+        }
+        for j in 0..=m {
+            d[0][j] = j;
+        }
+        for i in 1..=n {
+            for j in 1..=m {
+                let sub = d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
+                let mut best = sub.min(d[i - 1][j] + 1).min(d[i][j - 1] + 1);
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    best = best.min(d[i - 2][j - 2] + 1);
+                }
+                d[i][j] = best;
+            }
+        }
+        d[n][m]
+    }
+
+    #[test]
+    fn lev_damerau_osa_ve_turkce_karakterler() {
+        let pairs = [
+            ("", ""),
+            ("", "şeker"),
+            ("çay", ""),
+            ("pyhton", "python"),
+            ("ca", "abc"), // OSA gives 3 (not true Damerau 2)
+            ("şğçöüıİ", "ğşçöüıİ"),
+            ("İstanbul", "İtsanbul"),
+            ("özbalcı", "ozbalci"),
+            ("ışıldak", "isildak"),
+            ("üşengeç", "uşengec"),
+        ];
+        for (a, b) in pairs {
+            let expected = lev_reference_2d(a, b);
+            assert_eq!(lev(a, b), expected, "lev({a:?}, {b:?})");
+            assert_eq!(lev(b, a), expected, "lev({b:?}, {a:?})");
+        }
+        // Multi-byte Turkish characters are measured by char count (1), not UTF-8 byte length (2).
+        assert_eq!(lev("ğ", "ş"), 1);
+        assert_eq!(lev("çö", "öç"), 1);
+        assert_eq!(lev("İı", "ıİ"), 1);
+    }
+
+    #[test]
+    fn lev_uzun_token_heap_yedegi() {
+        // Longer than LEV_STACK_MAX (63) Unicode scalar values exercises the reusable heap fallback.
+        let long_a = "ğşçöüı".repeat(12); // 72 chars
+        let mut long_b: Vec<char> = long_a.chars().collect();
+        long_b.swap(10, 11); // 1 adjacent transposition
+        long_b[68] = 'x'; // 1 substitution beyond stack threshold
+        let long_b: String = long_b.into_iter().collect();
+
+        assert!(long_a.chars().count() > LEV_STACK_MAX);
+        assert_eq!(lev(&long_a, &long_b), lev_reference_2d(&long_a, &long_b));
+        assert_eq!(lev(&long_a, &long_b), 2);
+
+        let cov = fuzzy_cov(&[fold_tr(&long_a)], &long_b);
+        let expected_cov = 1.0 - 2.0 / 72.0;
+        assert!((cov - expected_cov).abs() < 1e-12);
+    }
+
+    #[test]
+    fn bos_ve_noktalama_kenar_durumlari() {
+        assert_eq!(fuzzy_cov(&[], "herhangi bir metin"), 0.0);
+        assert_eq!(fuzzy_cov(&tokenize("rust"), "!!! --- ..."), 0.0);
+        assert_eq!(NeuralRank::cosine(&[], "rust dili"), 0.0);
+        assert_eq!(NeuralRank::cosine(&tokenize("rust"), "!!! --- ..."), 0.0);
+        assert_eq!(normalize("  Berkcan — Özbalcı! "), "berkcan ozbalci");
+        assert_eq!(squished("  Berkcan — Özbalcı! "), "berkcanozbalci");
+
+        let r = rank(
+            &NeuralRank,
+            &crate::neural::net(),
+            "!!! ---",
+            vec![cand("!!!", "https://a.com", "---", "bing")],
+        );
+        assert_eq!(r.len(), 1);
+        assert!(r[0].score.is_finite());
+        assert_eq!(r[0].detail.bm25, 0.0);
+        assert_eq!(r[0].detail.cosine, 0.0);
+    }
+
+    #[test]
+    fn ozel_rank_engine_ve_skor_esitligi() {
+        struct FixedEngine;
+        impl RankEngine for FixedEngine {
+            fn score(&self, _query_terms: &[String], _c: &Candidate) -> (f64, f64) {
+                (1.5, 0.5)
+            }
+        }
+        let custom = rank(
+            &FixedEngine,
+            &crate::neural::net(),
+            "rust",
+            vec![cand("Rust", "https://rust-lang.org", "Sistem dili", "github")],
+        );
+        assert_eq!(custom.len(), 1);
+        assert_eq!(custom[0].detail.bm25, 1.5);
+        assert_eq!(custom[0].detail.cosine, 0.5);
+
+        // Verify NeuralRank + rank produces identical scores to reference formulas.
+        let query = "türkçe arama motoru performans optimizasyonu";
+        let terms = tokenize(query);
+        let cands = vec![
+            Candidate {
+                title: "Türkçe Arama Motoru Optimizasyonu".into(),
+                url: "https://ornek.com/turkcearamamotoruperformansoptimizasyonu".into(),
+                snippet: "Arama motoru performans iyileştirme ve Türkçe katlama.".into(),
+                source: "github".into(),
+                depth: 0,
+                page: "Türkçe arama motoru performans optimizasyonu rehberi".into(),
+            },
+            Candidate {
+                title: "Genel Ansiklopedi Maddesi".into(),
+                url: "https://tr.wikipedia.org/wiki/Ornek".into(),
+                snippet: "Burada aramma motorru performanns kelimeleri var.".into(),
+                source: "wikipedia".into(),
+                depth: 1,
+                page: String::new(),
+            },
+            Candidate {
+                title: "Performans Optimizasyonu Notları".into(),
+                url: "https://ornek.com/notlar".into(),
+                snippet: "Türkçe metin arama teknikleri.".into(),
+                source: "ddg".into(),
+                depth: 0,
+                page: String::new(),
+            },
+        ];
+
+        // Check fuzzy_cov and cosine parity against reference for each candidate.
+        for c in &cands {
+            let combined = format!("{} {}", c.title, c.snippet);
+            let expected_cos = NeuralRank::cosine(&terms, &combined);
+            let expected_fuzzy = fuzzy_cov(&terms, &combined);
+            let (bm25, cos) = NeuralRank.score(&terms, c);
+            let t_hits: f64 = terms
+                .iter()
+                .map(|q| {
+                    let h = fold_tr(&c.title).matches(q.as_str()).count() as f64;
+                    h / (h + 1.2)
+                })
+                .sum();
+            let s_hits: f64 = terms
+                .iter()
+                .map(|q| {
+                    let h = fold_tr(&c.snippet).matches(q.as_str()).count() as f64;
+                    h / (h + 1.2)
+                })
+                .sum();
+            let expected_bm25 = t_hits * 2.0 + s_hits + expected_fuzzy * 2.0;
+            assert!((bm25 - expected_bm25).abs() < 1e-12);
+            assert!((cos - expected_cos).abs() < 1e-12);
+        }
+
+        let ranked = rank(&NeuralRank, &crate::neural::net(), query, cands);
+        assert_eq!(ranked.len(), 3);
+        assert!(ranked[0].url.contains("turkcearamamotoruperformansoptimizasyonu"));
+        assert_eq!(ranked[0].feats[8], 1.0); // exact
+        assert_eq!(ranked[0].feats[11], 1.0); // handle
+        assert!(ranked[0].feats[6] > 0.5); // page_cos
+        // Wikipedia candidate with title_cov == 0.0 gets 0.6x authority penalty (1.25 * 0.6 = 0.75).
+        let wiki = ranked
+            .iter()
+            .find(|r| r.source == "wikipedia")
+            .expect("wikipedia candidate");
+        assert!((wiki.detail.authority - 0.75).abs() < 1e-12);
     }
 }
