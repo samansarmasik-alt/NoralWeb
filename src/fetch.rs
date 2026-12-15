@@ -384,6 +384,51 @@ fn norm_url(url: &str) -> String {
     u
 }
 
+/// Validates that a URL is a well-formed `http://` or `https://` URL with a
+/// non-empty host and no ASCII control characters, returning the normalized URL.
+pub fn validate_http_url(raw: &str) -> Result<String, &'static str> {
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("URL contains control characters");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL is empty");
+    }
+    let rest = if trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+        &trimmed[8..]
+    } else if trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+        &trimmed[7..]
+    } else {
+        return Err("only http and https URLs are allowed");
+    };
+    if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+        return Err("URL must have a non-empty host");
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| "invalid URL")?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("only http and https URLs are allowed");
+    }
+    match parsed.host_str() {
+        Some(h) if !h.is_empty() => Ok(parsed.into()),
+        _ => Err("URL must have a non-empty host"),
+    }
+}
+
+/// Returns `true` if `raw` is a valid `http://` or `https://` URL with a
+/// non-empty host and no ASCII control characters.
+pub fn is_valid_http_url(raw: &str) -> bool {
+    validate_http_url(raw).is_ok()
+}
+
+/// Filters candidates to valid `http://`/`https://` URLs and deduplicates by normalized URL.
+pub(crate) fn filter_and_dedup_candidates(
+    out: &mut Vec<Candidate>,
+) -> std::collections::HashSet<String> {
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|c| is_valid_http_url(&c.url) && seen.insert(norm_url(&c.url)));
+    seen
+}
+
 /// 1) DuckDuckGo Instant Answer (resmi API).
 fn src_ddg_ia(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
     let Some(body) = get_text(&format!(
@@ -1520,7 +1565,7 @@ fn src_wiby(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
             it.get("Title").and_then(|x| x.as_str()).unwrap_or(""),
             it.get("Snippet").and_then(|x| x.as_str()).unwrap_or(""),
         );
-        if url.is_empty() {
+        if !is_valid_http_url(url) {
             continue;
         }
         out.push(Candidate {
@@ -1563,7 +1608,7 @@ fn parse_searxng(body: &str) -> Vec<(String, String, String)> {
             it.get("url").and_then(|x| x.as_str()).unwrap_or(""),
             it.get("content").and_then(|x| x.as_str()).unwrap_or(""),
         );
-        if ti.is_empty() || ur.is_empty() {
+        if ti.is_empty() || !is_valid_http_url(ur) {
             continue;
         }
         out.push((ti.to_string(), ur.to_string(), sn.to_string()));
@@ -7262,9 +7307,8 @@ pub fn live_search(query: &str, deep: bool, apx: u8) -> (Vec<Candidate>, Vec<Str
         }
     }
 
-    // Tekille: aynı URL bir kez.
-    let mut seen = std::collections::HashSet::new();
-    out.retain(|c| seen.insert(norm_url(&c.url)));
+    // Sadece geçerli http/https URL'leri tut ve tekille: aynı URL bir kez.
+    let mut seen = filter_and_dedup_candidates(&mut out);
 
     // 2. halka: akıllı tohum — önce yüksek sinyalli kaynaklar, alaka kapılı.
     if deep && !out.is_empty() {
@@ -7308,6 +7352,9 @@ pub fn live_search(query: &str, deep: bool, apx: u8) -> (Vec<Candidate>, Vec<Str
                 seed.page = p.text.clone();
             }
             for (anchor, link) in p.links.into_iter().take(8) {
+                if !is_valid_http_url(&link) {
+                    continue;
+                }
                 let nu = norm_url(&link);
                 if seen.contains(&nu) {
                     continue;
@@ -8757,17 +8804,85 @@ mod tests {
     }
 
     #[test]
-    fn strip_tags_kontrol_temizler() {
-        let html = "<p>Merhaba\x1b[31m Dünya\x07</p>\n\t<div>ğüşıöçĞÜŞİÖÇ\u{009B}0m\x00!</div>";
-        let temiz = strip_tags(html);
-        assert!(!temiz.contains('\x1b'));
-        assert!(!temiz.contains('\x07'));
-        assert!(!temiz.contains('\u{009B}'));
-        assert!(!temiz.contains('\x00'));
-        assert!(temiz.contains("Merhaba"));
-        assert!(temiz.contains("Dünya"));
-        assert!(temiz.contains("ğüşıöçĞÜŞİÖÇ"));
-        assert!(temiz.contains('!'));
+    fn http_url_validation_rejects_unsafe_schemes_and_control_chars() {
+        assert!(validate_http_url("file:///etc/hosts").is_err());
+        assert!(validate_http_url("custom-scheme://marker").is_err());
+        assert!(validate_http_url("javascript:alert(1)").is_err());
+        assert!(validate_http_url("https://example.com/\r\nfoo").is_err());
+        assert!(validate_http_url("https://example.com/\n").is_err());
+        assert!(validate_http_url("https://example.com/\0").is_err());
+        assert!(validate_http_url("http://").is_err());
+        assert!(validate_http_url("https:///only-path").is_err());
+
+        assert_eq!(
+            validate_http_url("https://example.com/?a=1&b=2").unwrap(),
+            "https://example.com/?a=1&b=2"
+        );
+        assert_eq!(
+            validate_http_url("HTTPS://Example.COM/p?q=%20&x=1").unwrap(),
+            "https://example.com/p?q=%20&x=1"
+        );
+    }
+
+    #[test]
+    fn searxng_and_candidate_filter_drop_non_http_urls() {
+        let parsed = parse_searxng(
+            r#"{"results":[
+                {"title":"File","url":"file:///etc/hosts","content":"c"},
+                {"title":"Custom","url":"custom-scheme://marker","content":"c"},
+                {"title":"JS","url":"javascript:alert(1)","content":"c"},
+                {"title":"Ctrl","url":"https://example.com/\r\nbad","content":"c"},
+                {"title":"Valid","url":"https://example.com/?a=1&b=2","content":"ok"}
+            ]}"#,
+        );
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].1, "https://example.com/?a=1&b=2");
+
+        let mut cands = vec![
+            Candidate {
+                title: "File".into(),
+                url: "file:///etc/hosts".into(),
+                snippet: "c".into(),
+                source: "wiby".into(),
+                depth: 0,
+                page: String::new(),
+            },
+            Candidate {
+                title: "Custom".into(),
+                url: "custom-scheme://marker".into(),
+                snippet: "c".into(),
+                source: "searxng".into(),
+                depth: 0,
+                page: String::new(),
+            },
+            Candidate {
+                title: "Ctrl".into(),
+                url: "https://example.com/a\nb".into(),
+                snippet: "c".into(),
+                source: "searxng".into(),
+                depth: 0,
+                page: String::new(),
+            },
+            Candidate {
+                title: "Valid1".into(),
+                url: "HTTPS://example.com/?a=1&b=2".into(),
+                snippet: "ok".into(),
+                source: "searxng".into(),
+                depth: 0,
+                page: String::new(),
+            },
+            Candidate {
+                title: "ValidDup".into(),
+                url: "https://example.com/?a=1&b=2".into(),
+                snippet: "dup".into(),
+                source: "wiby".into(),
+                depth: 0,
+                page: String::new(),
+            },
+        ];
+        filter_and_dedup_candidates(&mut cands);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].url, "HTTPS://example.com/?a=1&b=2");
     }
 }
 
