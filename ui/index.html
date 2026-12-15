@@ -391,7 +391,7 @@ function doResearch(q){
   res.innerHTML="<h2><span>"+esc(q)+"</span> "+T("r_searching")+"</h2><div id='rmeta'><span>"+T("r_connect")+"</span></div>"
     +"<div id='pipe'><div class='step run'><b>"+T("p_collect")+"</b>"+T("p_collect_sub")+"</div><div class='step'><b>"+T("p_score")+"</b>"+T("p_score_sub")+"</div><div class='step'><b>"+T("p_rank")+"</b>"+T("p_rank_sub")+"</div></div>"
     +"<div class='skel'><i style='width:60%'></i><i></i><i style='width:80%'></i></div>".repeat(2);
-  try{window.ipc.postMessage(JSON.stringify({cmd:"research",query:q,depth:DEPTH,apx:APX}))}
+  try{window.ipc.postMessage(JSON.stringify({cmd:"research",query:q,depth:DEPTH,apx:APX,harvest:HST}))}
   catch(e){res.innerHTML="<div id='offline'>"+esc(T("err_core"))+"</div>"}
 }
 let lastTerms=[];
