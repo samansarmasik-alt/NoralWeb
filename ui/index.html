@@ -511,7 +511,7 @@ function render(focusOverride){
   box.appendChild(tl);
   S.tabs.forEach(t=>{const d=document.createElement("div");
     d.className="tab"+(t.on?" on":"");d.title=t.url;
-    const h=host(t.url),ch=(t.url==="about:blank"?"✦":h[0].toUpperCase());
+    const h=host(t.url),ch=(t.url==="about:blank"?"✦":(h?h[0].toUpperCase():"?"));
     const tabTitle=t.url==="about:blank"?T("tab_new"):t.title;
     const btn=document.createElement("button");
     btn.type="button";btn.className="tab-btn";btn.id="tab-"+t.id;btn.setAttribute("role","tab");
@@ -551,11 +551,9 @@ function closeTab(t){
   if(focusNext)tabsRoving.restoreFocus(focusNext);
 }
 function openUrl(url,push){
-  if(typeof url!=="string"||!isSafeNavUrl(url)){blockUnsafeNav();return}
+  if(typeof url!=="string"||!isSafeNavUrl(url)){blockUnsafeNav();return false}
   url=url.trim();
   if(push===undefined)push=true;
-  if(!isSafeUrl(url)){showBlockedUrl();return false}
-  url=url.trim();
   let t=curTab();
   if(!t){S.tabs.forEach(x=>x.on=false);t={id:S.seq++,url:"about:blank",title:T("tab_new"),on:true,hist:["about:blank"],hi:0};S.tabs.push(t)}
   if(push){t.hist=t.hist.slice(0,t.hi+1);if(t.hist[t.hist.length-1]!==url)t.hist.push(url);t.hi=t.hist.length-1}
@@ -640,7 +638,7 @@ window.__noralPush=function(rep){
   results.sort((a,b)=>mkey(b)-mkey(a));
   const dmax=Math.max.apply(null,results.map(mkey).concat([0.001]));
   const off=rep.sources.length===1&&rep.sources[0]==="çevrimdışı-yedek";
-  let h="<h1>"+rep.results.length+" "+T("m_results")+" · <span>"+esc(rep.query)+"</span></h1><div id='rmeta'>"
+  let h="<h1>"+results.length+" "+T("m_results")+" · <span>"+esc(rep.query)+"</span></h1><div id='rmeta'>"
     +"<button type='button' id='testBtn'>"+T("m_test")+"</button>"
     +"<span class='modeseg'><button type='button' data-m='klasik' class='"+(MODE==="klasik"?"on":"")+"'>"+T("mode_klasik")+"</button><button type='button' data-m='noral' class='"+(MODE==="noral"?"on":"")+"'>"+T("mode_noral")+"</button></span>"
     +rep.sources.map(s=>"<span class='src'>"+esc(s)+"</span>").join("")
@@ -674,7 +672,7 @@ window.__noralPush=function(rep){
       c.classList.toggle("pinned",isPinned);
       const pb=c.querySelector(".pinbtn");
       if(pb){
-        const r=rep.results[ci];
+        const r=results[ci];
         const title=r?r.title:"";
         pb.setAttribute("aria-pressed",isPinned?"true":"false");
         pb.textContent=isPinned?T("card_pinned"):T("card_pin");
@@ -691,7 +689,7 @@ window.__noralPush=function(rep){
     const m=getMarks();if(!m.some(k=>k.u===r.url))m.unshift({t:r.title,u:r.url,s:r.source});
     setMarks(m);renderMarks();try{$("stxt").textContent=T("marked")}catch(_){}});
   res.querySelectorAll("[data-p]").forEach(b=>b.onclick=e=>{e.stopPropagation();
-    const i=+b.getAttribute("data-p"), r=rep.results[i];
+    const i=+b.getAttribute("data-p"), r=results[i];
     if(PINNED===i){PINNED=null}else{PINNED=i;if(r)drawNet(r)}
     syncCardPinUI()});
   $("testBtn").onclick=()=>{try{window.ipc.postMessage(JSON.stringify({cmd:"testmode"}))}catch(e){}};
@@ -707,7 +705,7 @@ window.__noralPush=function(rep){
     c.onclick=()=>{PINNED=i;drawNet(r);syncCardPinUI()};
   });
   syncCardPinUI();
-  if(rep.results[0]&&PINNED==null)drawNet(rep.results[0]);
+  if(results[0]&&PINNED==null)drawNet(results[0]);
 };
 /* ---- sağ panel: ağı çiz (girdi → gizli2 birleşik izdüşüm + çıkış) ---- */
 const SVG_NS="http://www.w3.org/2000/svg";
@@ -1115,7 +1113,7 @@ gate_ph:"nvapi-...",gate_go:"Kaydet ve başla",gate_skip:"şimdilik atla",
 neural_h:"NÖRAL <span>AĞ</span> · CANLI",neural_leg:"<i style=\"background:#8b5cf6\"></i>pozitif ağırlık &nbsp;<i style=\"background:#22d3ee\"></i>negatif ağırlık<br>parlaklık = aktivasyon · kalınlık = |ağırlık| · bu bir LLM değil, sıralayıcı MLP",
 neural_sel:"Sonucun üstüne gel — aktivasyonları gör.",net_unpin:"Sabitlemeyi kaldır",net_params:"parametre",net_score:"nöral skor",
 featn:["BM25","Kosinüs","Otorite","Başlık","Kısalık","Snip","Sayfa","Derin","Tam","Soyad","Tümü","Nick"],
-copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi",
+copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi",blocked_scheme:"engellendi: güvensiz şema",
 tab_close_aria:"{t} sekmesini kapat",
 mark_open_aria:"Yer imini aç: {t}",mark_del:"Yer imini sil",mark_del_aria:"Yer imini sil: {t}",
 recent_label:"Son aramalar",recent_run_aria:"Son aramayı çalıştır: {q}",
@@ -1150,7 +1148,7 @@ gate_ph:"nvapi-...",gate_go:"Save and start",gate_skip:"skip for now",
 neural_h:"NEURAL <span>NET</span> · LIVE",neural_leg:"<i style=\"background:#8b5cf6\"></i>positive weight &nbsp;<i style=\"background:#22d3ee\"></i>negative weight<br>brightness = activation · width = |weight| · not an LLM, a ranking MLP",
 neural_sel:"Hover a result — see activations.",net_unpin:"Unpin",net_params:"parameters",net_score:"neural score",
 featn:["BM25","Cosine","Authority","Title","Length","Snip","Page","Deep","Exact","Surname","All","Nick"],
-copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed",
+copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed",blocked_scheme:"blocked: unsafe URL scheme",
 tab_close_aria:"Close {t} tab",
 mark_open_aria:"Open bookmark: {t}",mark_del:"Remove bookmark",mark_del_aria:"Remove bookmark: {t}",
 recent_label:"Recent searches",recent_run_aria:"Run recent search: {q}",
@@ -1163,8 +1161,8 @@ try{const l=localStorage.getItem("noral_lang");
 }catch(e){}
 function T(k){return (STR[LANG]&&STR[LANG][k]!==undefined)?STR[LANG][k]:(STR.tr[k]!==undefined?STR.tr[k]:k)}
 /* ---------- yer imleri + son aramalar ---------- */
-function getMarks(){try{return JSON.parse(localStorage.getItem("noral_marks")||"[]")}catch(e){return[]}}
-function setMarks(m){try{localStorage.setItem("noral_marks",JSON.stringify(m.slice(0,100)))}catch(e){}}
+function getMarks(){try{const a=JSON.parse(localStorage.getItem("noral_marks")||"[]");return Array.isArray(a)?a.filter(k=>k&&isSafeHttpUrl(k.u)):[]}catch(e){return[]}}
+function setMarks(m){try{const a=Array.isArray(m)?m.filter(k=>k&&isSafeHttpUrl(k.u)).slice(0,100):[];localStorage.setItem("noral_marks",JSON.stringify(a))}catch(e){}}
 const marksRoving=createRovingList($("marks"),{
   orientation:"vertical",
   itemSelector:"button.mark-btn",
@@ -1193,12 +1191,12 @@ function renderMarks(focusOverride){const box=$("marks");if(!box)return;
   box.innerHTML="";
   const m=getMarks();
   if(!m.length){const d=document.createElement("div");d.className="markempty";d.textContent=T("mark_empty");box.appendChild(d);return}
-  m.forEach((k,i)=>{const d=document.createElement("div");d.className="mark";d.title=k.u;
+  m.forEach((k,i)=>{if(!k||!isSafeHttpUrl(k.u))return;const d=document.createElement("div");d.className="mark";d.title=k.u;
     const label=k.t||k.u;
     const btn=document.createElement("button");btn.type="button";btn.className="mark-btn";
     btn.dataset.u=k.u;btn.textContent=label;
     btn.setAttribute("aria-label",T("mark_open_aria").replace("{t}",label));
-    btn.onclick=()=>window.__noralOpen(k.u);
+    btn.onclick=()=>{if(isSafeHttpUrl(k.u))window.__noralOpen(k.u);else blockUnsafeNav()};
     const x=document.createElement("button");x.type="button";x.className="x";x.tabIndex=-1;x.textContent="✕";
     x.title=T("mark_del");x.setAttribute("aria-label",T("mark_del_aria").replace("{t}",label));
     x.onclick=e=>{e.stopPropagation();removeMarkAt(i)};
