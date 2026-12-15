@@ -271,19 +271,71 @@ fn spin(mesaj: &str) -> Spinner {
     spin_if(spinner_etkin(), mesaj)
 }
 
-fn open_url(u: &str) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("cmd").args(["/C", "start", "", u]).spawn();
+fn has_non_empty_host(rest: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return false;
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(u).spawn();
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    if host_port.is_empty() {
+        return false;
     }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(u).spawn();
+    if host_port.starts_with('[') {
+        matches!(host_port.find(']'), Some(end) if end > 1)
+    } else {
+        let host = host_port.split(':').next().unwrap_or("");
+        !host.is_empty()
     }
+}
+
+/// Yalnızca geçerli `http://` veya `https://` URL'lerine izin verir.
+/// Kontrol karakterlerini, iç boşlukları ve Unicode satır ayırıcılarını reddeder.
+fn validate_open_url(u: &str) -> Result<&str, &'static str> {
+    if u.chars()
+        .any(|c| c.is_ascii_control() || c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+    {
+        return Err("kontrol karakteri veya satır ayırıcı yasak");
+    }
+    let trimmed = u.trim();
+    if trimmed.is_empty() {
+        return Err("boş URL");
+    }
+    if trimmed.chars().any(|c| c.is_whitespace()) {
+        return Err("URL içinde boşluk yasak");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if lower.starts_with("http://") {
+        &trimmed[7..]
+    } else if lower.starts_with("https://") {
+        &trimmed[8..]
+    } else {
+        return Err("yalnızca http:// ve https:// desteklenir");
+    };
+    if !has_non_empty_host(rest) {
+        return Err("geçersiz veya boş sunucu adı");
+    }
+    Ok(trimmed)
+}
+
+fn open_url_command_for_os<'a>(
+    url: &'a str,
+    target_os: &str,
+) -> (&'static str, Vec<&'a str>) {
+    match target_os {
+        "windows" => ("rundll32", vec!["url.dll,FileProtocolHandler", url]),
+        "macos" => ("open", vec!["--", url]),
+        _ => ("xdg-open", vec![url]),
+    }
+}
+
+fn open_url(u: &str) -> Result<(), &'static str> {
+    let url = validate_open_url(u)?;
+    let (program, args) = open_url_command_for_os(url, std::env::consts::OS);
+    std::process::Command::new(program)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "tarayıcı başlatılamadı")
 }
 
 /// Tek sonuç kartı: başlıklı üst çizgi + başlık + url/kaynak + 3 satıra kadar özet.
@@ -329,8 +381,15 @@ fn open_prompt(results: &[research::Ranked]) {
         }
         match t.parse::<usize>() {
             Ok(n) if n >= 1 && n <= results.len() => {
-                open_url(&results[n - 1].url);
-                println!("{gn}✓ açıldı:{rst} {}", results[n - 1].url, gn = p.gn, rst = p.rst);
+                match open_url(&results[n - 1].url) {
+                    Ok(()) => println!("{gn}✓ açıldı:{rst} {}", results[n - 1].url, gn = p.gn, rst = p.rst),
+                    Err(reason) => println!(
+                        "{rd}✗ engellendi ({reason}):{rst} {}",
+                        results[n - 1].url,
+                        rd = p.rd,
+                        rst = p.rst
+                    ),
+                }
             }
             _ => println!("{rd}1-{len} arası bir numara yaz{rst}", rd = p.rd, len = results.len(), rst = p.rst),
         }
@@ -985,5 +1044,91 @@ mod tests {
         let s2 = spin_if(false, "test");
         assert!(!s2.is_active());
         s2.stop();
+    }
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_valid_http_and_https_urls() {
+        assert_eq!(validate_open_url("http://example.com"), Ok("http://example.com"));
+        assert_eq!(
+            validate_open_url("  https://example.com/path?a=1&b=2#frag  "),
+            Ok("https://example.com/path?a=1&b=2#frag")
+        );
+        assert_eq!(validate_open_url("HTTP://EXAMPLE.COM:8080/x"), Ok("HTTP://EXAMPLE.COM:8080/x"));
+        assert_eq!(validate_open_url("https://[::1]:8443/"), Ok("https://[::1]:8443/"));
+    }
+
+    #[test]
+    fn rejects_dangerous_schemes_and_missing_hosts() {
+        for bad in [
+            "",
+            "   ",
+            "about:blank",
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "file:///etc/passwd",
+            "FILE:///C:/Windows/win.ini",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "http://",
+            "https://",
+            "http:///path",
+            "https://?query=1",
+            "http://:80/path",
+            "http://user@/path",
+            "http://[]/path",
+        ] {
+            assert!(validate_open_url(bad).is_err(), "expected rejection for {bad:?}");
+            assert!(open_url(bad).is_err(), "expected open_url rejection for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_control_chars_whitespace_and_unicode_line_separators() {
+        for bad in [
+            "https://example.com/\nalert(1)",
+            "https://example.com/\r\ncalc.exe",
+            "https://example.com/\tfoo",
+            "https://example.com/\0foo",
+            "https://example.com/\x1fbad",
+            "https://example.com/\x7fbad",
+            "https://example.com/with space",
+            "https://example.com/\u{2028}break",
+            "https://example.com/\u{2029}break",
+            "https://example.com\n",
+            "\nhttps://example.com",
+        ] {
+            assert!(validate_open_url(bad).is_err(), "expected rejection for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn windows_launcher_avoids_cmd_shell_for_metacharacter_payloads() {
+        // Space-separated Windows cmd injection payload is rejected outright.
+        assert!(validate_open_url("https://example.com/ & calc.exe").is_err());
+        assert!(validate_open_url("https://example.com/ | calc.exe").is_err());
+
+        // Even when a valid URL contains '&' (normal query separator) or '^',
+        // Windows invokes rundll32 directly rather than cmd /C start.
+        let payload = "https://example.com/?a=1&calc.exe";
+        let valid = validate_open_url(payload).expect("valid query URL");
+        let (prog, args) = open_url_command_for_os(valid, "windows");
+        assert_eq!(prog, "rundll32");
+        assert_ne!(prog, "cmd");
+        assert_eq!(args, vec!["url.dll,FileProtocolHandler", payload]);
+
+        // macOS passes '--' before the URL to prevent option injection.
+        let (mac_prog, mac_args) = open_url_command_for_os(valid, "macos");
+        assert_eq!(mac_prog, "open");
+        assert_eq!(mac_args, vec!["--", payload]);
+
+        // Linux passes the validated URL directly to xdg-open.
+        let (lin_prog, lin_args) = open_url_command_for_os(valid, "linux");
+        assert_eq!(lin_prog, "xdg-open");
+        assert_eq!(lin_args, vec![payload]);
     }
 }

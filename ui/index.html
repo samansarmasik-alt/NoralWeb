@@ -293,9 +293,9 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
         <div class="chips" id="recent"></div>
         <div id="keys"><kbd>Ctrl</kbd>+<kbd>K</kbd> adres çubuğu · <kbd>Ctrl</kbd>+<kbd>T</kbd> sekme · <kbd>Ctrl</kbd>+<kbd>\</kbd> split · <kbd>Esc</kbd> kapat</div>
       </div>
-      <iframe id="f1" class="hidden" src="about:blank" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe>
+      <iframe id="f1" class="hidden" src="about:blank" sandbox="allow-scripts allow-forms allow-same-origin" referrerpolicy="no-referrer"></iframe>
     </div>
-    <div class="viewwrap hidden" id="wrap2"><iframe id="f2" src="about:blank" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe></div>
+    <div class="viewwrap hidden" id="wrap2"><iframe id="f2" src="about:blank" sandbox="allow-scripts allow-forms allow-same-origin" referrerpolicy="no-referrer"></iframe></div>
   </div>
   <div id="research"></div>
   <div id="agent">
@@ -407,16 +407,33 @@ function closeTab(t){
     if(target)target.focus();
   }
 }
+function isSafeUrl(u){
+  if(typeof u!=="string")return false;
+  if(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/.test(u))return false;
+  const s=u.trim();
+  if(!s||/\s/.test(s))return false;
+  if(s==="about:blank")return true;
+  try{
+    const p=new URL(s);
+    return (p.protocol==="http:"||p.protocol==="https:")&&Boolean(p.hostname);
+  }catch(e){return false}
+}
+function showBlockedUrl(){
+  try{const el=$("stxt");if(el){delete el.dataset.live;el.textContent=T("url_blocked")}}catch(e){}
+}
 function openUrl(url,push){
   if(push===undefined)push=true;
+  if(!isSafeUrl(url)){showBlockedUrl();return false}
+  url=url.trim();
   let t=curTab();
   if(!t){S.tabs.forEach(x=>x.on=false);t={id:S.seq++,url:"about:blank",title:T("tab_new"),on:true,hist:["about:blank"],hi:0};S.tabs.push(t)}
   if(push){t.hist=t.hist.slice(0,t.hi+1);if(t.hist[t.hist.length-1]!==url)t.hist.push(url);t.hi=t.hist.length-1}
   t.url=url;
   if(/^https?:/i.test(url))t.title=host(url);else if(url==="about:blank")t.title=T("tab_new");
   render();addr.value=url==="about:blank"?"":url;
-  if(url==="about:blank"){setView("start");return}
+  if(url==="about:blank"){setView("start");return true}
   setView("web");f1.src=url;if(S.split)f2.src=url;
+  return true;
 }
 function navBack(){const t=curTab();if(!t||t.hi<=0)return;t.hi--;openUrl(t.hist[t.hi],false)}
 function navFwd(){const t=curTab();if(!t||t.hi>=t.hist.length-1)return;t.hi++;openUrl(t.hist[t.hi],false)}
@@ -495,9 +512,11 @@ window.__noralPush=function(rep){
     +"</div></div></div>"}).join("");
   res.innerHTML=h;
   res.querySelectorAll("[data-u]").forEach(a=>a.onclick=e=>{e.preventDefault();e.stopPropagation();
+    const u=a.getAttribute("data-u");
+    if(!isSafeUrl(u)){showBlockedUrl();return}
     const card=a.closest(".card"), i=card?+card.getAttribute("data-i"):0, r=rep.results[i];
     if(r)sendClick(r,rep.results.slice(0,i));
-    window.__noralOpen(a.getAttribute("data-u"))});
+    window.__noralOpen(u)});
   res.querySelectorAll("[data-p]").forEach(b=>b.onclick=e=>{e.stopPropagation();
     const i=+b.getAttribute("data-p"), r=rep.results[i];
     if(!r)return;
@@ -621,9 +640,13 @@ window.__noralAgentResult=function(d){AGBUSY=false;if(!d)return;
   if(d.evidence&&d.evidence.length)AGHIST.push({role:"user",content:"[ÖNCEKİ TUR BULGULARI — tekrar arama, üzerine inşa et]\n"+d.evidence.slice(0,8).join("\n")});
   if(AGHIST.length>24)AGHIST=AGHIST.slice(-24);
   if(d.need_key){GATESKIP=false;$("gate").classList.remove("hidden")}};
-window.__noralOpen=function(u){if(!u)return;u=String(u).trim();if(!u)return;
+window.__noralOpen=function(u){
+  if(typeof u!=="string"||!isSafeUrl(u)){showBlockedUrl();return false}
+  u=u.trim();
   let t=curTab();if(!t||t.url!=="about:blank")t=addTab();
-  openUrl(u);try{f1.focus()}catch(e){}};
+  const ok=openUrl(u);if(ok){try{f1.focus()}catch(e){}}
+  return ok;
+};
 /* ---- giriş kapısı ---- */
 $("gatego").onclick=()=>{const v=$("gatekey").value.trim();if(!v)return;
   try{window.ipc.postMessage(JSON.stringify({cmd:"savekey",service:"nim",key:v}))}catch(e){}
@@ -691,11 +714,11 @@ $("biggo").onclick=()=>{const v=$("bigq").value.trim();if(v)doResearch(v)};
 $("bigq").addEventListener("keydown",e=>{if(e.key==="Enter")$("biggo").click()});
 $("back").onclick=navBack;
 $("fwd").onclick=navFwd;
-$("rel").onclick=()=>{const t=curTab();if(t&&t.url!=="about:blank"&&S.view!=="research"){f1.src=t.url;if(S.split)f2.src=t.url}};
+$("rel").onclick=()=>{const t=curTab();if(t&&t.url!=="about:blank"&&S.view!=="research"){if(!isSafeUrl(t.url)){showBlockedUrl();return}f1.src=t.url;if(S.split)f2.src=t.url}};
 $("home").onclick=goHome;
 $("newtab").onclick=()=>addTab();
 $("splitBtn").onclick=e=>{S.split=!S.split;e.currentTarget.classList.toggle("off",!S.split);
-  $("wrap2").classList.toggle("hidden",!S.split);if(S.split)f2.src=f1.src};
+  $("wrap2").classList.toggle("hidden",!S.split);if(S.split&&isSafeUrl(f1.src))f2.src=f1.src};
 /* ---- kenar çubuğu / çekmece ---- */
 const narrowMQ=window.matchMedia("(max-width: 900px)");
 function syncSideState(){
@@ -781,7 +804,7 @@ gate_ph:"nvapi-...",gate_go:"Kaydet ve başla",gate_skip:"şimdilik atla",
 neural_h:"NÖRAL <span>AĞ</span> · CANLI",neural_leg:"<i style=\"background:#8b5cf6\"></i>pozitif ağırlık &nbsp;<i style=\"background:#22d3ee\"></i>negatif ağırlık<br>parlaklık = aktivasyon · kalınlık = |ağırlık| · bu bir LLM değil, sıralayıcı MLP",
 neural_sel:"Sonucun üstüne gel — aktivasyonları gör.",net_params:"parametre",net_score:"nöral skor",
 featn:["BM25","Kosinüs","Otorite","Başlık","Kısalık","Snip","Sayfa","Derin","Tam","Soyad","Tümü","Nick"],
-copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi",
+copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi",url_blocked:"engellendi: güvensiz URL",
 close_tab:"{t} sekmesini kapat",remove_mark:"{t} yer imini kaldır",
 card_pin:"Sabitle",card_pin_aria:"Sabitle: {t} nöral görünümü",card_mark_aria:"{t} yer imlerine ekle",keysvc_aria:"API sağlayıcı"},
 en:{brand_sub:"research browser",tabhead:"TABS",newtab:"+ New tab",tab_new:"New tab",tab_new_sub:"new tab",tab_close:"Close",marks:"BOOKMARKS",mark_empty:"no bookmarks yet — add with ★ on cards",
@@ -812,7 +835,7 @@ gate_ph:"nvapi-...",gate_go:"Save and start",gate_skip:"skip for now",
 neural_h:"NEURAL <span>NET</span> · LIVE",neural_leg:"<i style=\"background:#8b5cf6\"></i>positive weight &nbsp;<i style=\"background:#22d3ee\"></i>negative weight<br>brightness = activation · width = |weight| · not an LLM, a ranking MLP",
 neural_sel:"Hover a result — see activations.",net_params:"parameters",net_score:"neural score",
 featn:["BM25","Cosine","Authority","Title","Length","Snip","Page","Deep","Exact","Surname","All","Nick"],
-copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed",
+copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed",url_blocked:"blocked: unsafe URL",
 close_tab:"Close {t} tab",remove_mark:"Remove {t} bookmark",
 card_pin:"Pin",card_pin_aria:"Pin {t} neural view",card_mark_aria:"Bookmark {t}",keysvc_aria:"API provider"}};
 let LANG="tr";
@@ -830,7 +853,7 @@ function renderMarks(){const box=$("marks");if(!box)return;box.innerHTML="";
   m.forEach((k,i)=>{const d=document.createElement("div");d.className="mark";
     const label=k.t||k.u;
     const btn=document.createElement("button");btn.type="button";btn.className="markbtn";btn.title=k.u;btn.textContent=label;
-    btn.onclick=()=>window.__noralOpen(k.u);
+    btn.onclick=()=>{if(!isSafeUrl(k.u)){showBlockedUrl();return}window.__noralOpen(k.u)};
     const x=document.createElement("button");x.type="button";x.className="x";x.textContent="✕";
     const rl=T("remove_mark").replace("{t}",label);
     x.setAttribute("aria-label",rl);x.title=rl;

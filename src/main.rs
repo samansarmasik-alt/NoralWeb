@@ -94,10 +94,56 @@ fn has_key(service: &str) -> bool {
             .unwrap_or(false)
 }
 
-/// Sekme URL izni: yalnızca http/https/about:blank açılır (javascript:/data:/vbscript: engelli).
+fn has_non_empty_host(rest: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return false;
+    }
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    if host_port.is_empty() {
+        return false;
+    }
+    if host_port.starts_with('[') {
+        matches!(host_port.find(']'), Some(end) if end > 1)
+    } else {
+        let host = host_port.split(':').next().unwrap_or("");
+        !host.is_empty()
+    }
+}
+
+/// Sekme URL izni: yalnızca http/https (boş olmayan host ile) veya tam `about:blank` açılır.
+/// Kontrol karakterleri, iç boşluklar ve Unicode satır ayırıcıları engellenir.
 fn url_izinli(u: &str) -> bool {
-    let l = u.trim().to_lowercase();
-    l.starts_with("http://") || l.starts_with("https://") || l == "about:blank"
+    if u.chars()
+        .any(|c| c.is_ascii_control() || c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+    {
+        return false;
+    }
+    let trimmed = u.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace()) {
+        return false;
+    }
+    if trimmed == "about:blank" {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if lower.starts_with("http://") {
+        &trimmed[7..]
+    } else if lower.starts_with("https://") {
+        &trimmed[8..]
+    } else {
+        return false;
+    };
+    has_non_empty_host(rest)
+}
+
+/// `UserEvent::OpenTab` için güvenli JS çağrısı üretir (`serde_json::to_string` ile serileştirir).
+fn open_tab_script(url: &str) -> Option<String> {
+    if !url_izinli(url) {
+        return None;
+    }
+    let literal = serde_json::to_string(url.trim()).ok()?;
+    Some(format!("window.__noralOpen({})", literal))
 }
 
 /// Ana WebView yalnızca kabuk kökenindeyken JS çalıştırır.
@@ -533,8 +579,9 @@ fn run_agent(
                             if let Some(u) = it.as_str() {
                                 // Yalnızca http/https/about:blank açılır, gerisi elenir.
                                 if url_izinli(u) {
-                                    let _ = proxy.send_event(UserEvent::OpenTab(u.to_string()));
-                                    opened.push(u.to_string());
+                                    let trimmed = u.trim().to_string();
+                                    let _ = proxy.send_event(UserEvent::OpenTab(trimmed.clone()));
+                                    opened.push(trimmed);
                                 }
                             }
                         }
@@ -586,8 +633,9 @@ fn run_agent(
                 "open_tab" => {
                     let u = tc.args.get("url").and_then(|x| x.as_str()).unwrap_or("");
                     if url_izinli(u) {
-                        let _ = proxy.send_event(UserEvent::OpenTab(u.to_string()));
-                        serde_json::json!({"opened": u}).to_string()
+                        let trimmed = u.trim().to_string();
+                        let _ = proxy.send_event(UserEvent::OpenTab(trimmed.clone()));
+                        serde_json::json!({"opened": trimmed}).to_string()
                     } else {
                         serde_json::json!({"error": "geçersiz url"}).to_string()
                     }
@@ -1031,15 +1079,13 @@ fn main() {
             }
             Event::UserEvent(UserEvent::OpenTab(url)) => {
                 // Son kapı: güvensiz şema açılmaz, durum satırında uyarılır.
-                if !url_izinli(&url) {
+                let Some(js) = open_tab_script(&url) else {
                     eval_if_shell(
                         &webview,
                         "document.getElementById('stxt').textContent='engellendi: güvensiz şema'",
                     );
                     return;
-                }
-                let esc = url.replace('\\', "\\\\").replace('"', "\\\"");
-                let js = format!("window.__noralOpen(\"{}\")", esc);
+                };
                 eval_if_shell(&webview, &js);
             }
             // Deneysel hasatçı: gizli pencerede gerçek tarayıcıyla aç.
@@ -1184,5 +1230,60 @@ mod harvest_tests {
         assert_eq!(y[0].1, "https://ornek.com/1");
         // Çerez aşısı sabiti CONSENT içerir.
         assert!(GOOGLE_INIT.contains("CONSENT"));
+    }
+
+    #[test]
+    fn url_izinli_validates_schemes_hosts_and_control_chars() {
+        assert!(url_izinli("http://example.com"));
+        assert!(url_izinli("https://example.com/path?a=1&b=2#top"));
+        assert!(url_izinli("  HTTPS://EXAMPLE.COM:443/ok  "));
+        assert!(url_izinli("https://[::1]/test"));
+        assert!(url_izinli("about:blank"));
+        assert!(url_izinli("  about:blank  "));
+
+        for bad in [
+            "",
+            "   ",
+            "ABOUT:BLANK",
+            "about:blank#x",
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "file:///etc/passwd",
+            "FILE:///C:/Windows/win.ini",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "http://",
+            "https://",
+            "http:///only-path",
+            "https://?q=1",
+            "http://:80/x",
+            "http://user@/x",
+            "https://example.com/\nalert(1)",
+            "https://example.com/\r\nalert(1)",
+            "https://example.com/\tfoo",
+            "https://example.com/\0foo",
+            "https://example.com/with space",
+            "https://example.com/\u{2028}alert(1)",
+            "https://example.com/\u{2029}alert(1)",
+            "https://example.com\n",
+            "https://example.com/ & calc.exe",
+        ] {
+            assert!(!url_izinli(bad), "expected rejection for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn open_tab_script_serializes_with_serde_json() {
+        assert_eq!(
+            open_tab_script("  https://example.com/path?q=\"1\"&x=\\2  "),
+            Some("window.__noralOpen(\"https://example.com/path?q=\\\"1\\\"&x=\\\\2\")".to_string())
+        );
+        assert_eq!(
+            open_tab_script("about:blank"),
+            Some("window.__noralOpen(\"about:blank\")".to_string())
+        );
+        assert_eq!(open_tab_script("javascript:alert(1)"), None);
+        assert_eq!(open_tab_script("https://example.com/\");alert(1);//\n"), None);
+        assert_eq!(open_tab_script("https://example.com/\u{2028}alert(1)"), None);
     }
 }
