@@ -11,8 +11,8 @@
 use super::research::Candidate;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Apinex harcaması (mikro-dolar, arama başına sıfırlanır).
 static API_COST_MICRO: AtomicU64 = AtomicU64::new(0);
@@ -465,17 +465,38 @@ fn src_wiki_os(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>)
     }
 }
 
-/// 3) Wikipedia tam-metin arama (opensearch'in kaçırdıklarını yakalar).
-fn src_wiki_full(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
-    for lang in ["tr", "en"] {
-        let Some(body) = get_text(&format!(
-            "https://{}.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit=8&srnamespace=0&format=json",
-            lang,
-            enc(query)
-        )) else {
+/// Wikipedia tam-metin arama gövdelerini TR + EN paralel çeker (tek aramada en fazla 2 istek).
+fn fetch_wiki_search_bodies_with<F>(query: &str, url_for_lang: F) -> [(&'static str, Option<String>); 2]
+where
+    F: Fn(&str, &str) -> String + Sync,
+{
+    let q_enc = enc(query);
+    std::thread::scope(|s| {
+        let tr = s.spawn(|| get_text(&url_for_lang("tr", &q_enc)));
+        let en = s.spawn(|| get_text(&url_for_lang("en", &q_enc)));
+        [("tr", tr.join().ok().flatten()), ("en", en.join().ok().flatten())]
+    })
+}
+
+fn fetch_wiki_search_bodies(query: &str) -> [(&'static str, Option<String>); 2] {
+    fetch_wiki_search_bodies_with(query, |lang, q_enc| {
+        format!(
+            "https://{}.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit=10&srnamespace=0&format=json&utf8=",
+            lang, q_enc
+        )
+    })
+}
+
+fn emit_wiki_full_from_bodies(
+    bodies: &[(&'static str, Option<String>); 2],
+    out: &mut Vec<Candidate>,
+    sources: &mut Vec<String>,
+) {
+    for (lang, maybe_body) in bodies {
+        let Some(body) = maybe_body else {
             continue;
         };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
             continue;
         };
         let Some(arr) = v
@@ -511,15 +532,55 @@ fn src_wiki_full(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String
         if n > 0 && !sources.iter().any(|s| s.starts_with(&format!("WikiTam-{}", lang))) {
             sources.push(format!("WikiTam-{}({})", lang, n));
         }
-        if lang == "tr" && n >= 3 {
+        if *lang == "tr" && n >= 3 {
             break;
         }
     }
 }
 
+/// 3) Wikipedia tam-metin arama (opensearch'in kaçırdıklarını yakalar).
+#[allow(dead_code)]
+fn src_wiki_full(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+    let bodies = fetch_wiki_search_bodies(query);
+    emit_wiki_full_from_bodies(&bodies, out, sources);
+}
+
+/// WikiTam + WikiAra paylaşımlı arama: TR ve EN birer kez paralel çekilir (4→2 istek).
+fn src_wiki_combined_with<F>(
+    query: &str,
+    url_for_lang: F,
+    out: &mut Vec<Candidate>,
+    sources: &mut Vec<String>,
+) where
+    F: Fn(&str, &str) -> String + Sync,
+{
+    let bodies = fetch_wiki_search_bodies_with(query, url_for_lang);
+    emit_wiki_full_from_bodies(&bodies, out, sources);
+    emit_wikiara_from_bodies(&bodies, out, sources);
+}
+
+fn src_wiki_combined(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+    src_wiki_combined_with(
+        query,
+        |lang, q_enc| {
+            format!(
+                "https://{}.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit=10&srnamespace=0&format=json&utf8=",
+                lang, q_enc
+            )
+        },
+        out,
+        sources,
+    );
+}
+
 /// 4) GitHub repo + kullanıcı arama (anahtarsız, dakikada 10 istek).
 /// Hiçbir şey bulunamazsa bitişik yazımı da dener (HasanHaydarHizli gibi).
-fn src_github(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+fn src_github_with_base(
+    query: &str,
+    api_base: &str,
+    out: &mut Vec<Candidate>,
+    sources: &mut Vec<String>,
+) {
     fn gh_get(url: &str) -> Option<serde_json::Value> {
         with_retry(|| {
             agent()
@@ -589,16 +650,18 @@ fn src_github(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) 
     }
     let mut n = 0;
     let q1 = enc(query);
-    if let Some(v) = gh_get(&format!(
-        "https://api.github.com/search/repositories?q={}&per_page=5",
-        q1
-    )) {
+    let base = api_base.trim_end_matches('/');
+    let repos_url = format!("{}/search/repositories?q={}&per_page=5", base, q1);
+    let users_url = format!("{}/search/users?q={}&per_page=5", base, q1);
+    let (repos_val, users_val) = std::thread::scope(|s| {
+        let r = s.spawn(|| gh_get(&repos_url));
+        let u = s.spawn(|| gh_get(&users_url));
+        (r.join().ok().flatten(), u.join().ok().flatten())
+    });
+    if let Some(v) = repos_val {
         n += harvest_repos(&v, out, 5);
     }
-    if let Some(v) = gh_get(&format!(
-        "https://api.github.com/search/users?q={}&per_page=5",
-        q1
-    )) {
+    if let Some(v) = users_val {
         n += harvest_users(&v, out, 5);
     }
     // Sıfır çekildiyse bitişik yazımı dene (kullanıcı adları için).
@@ -606,10 +669,7 @@ fn src_github(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) 
         let squished: String = query.chars().filter(|c| c.is_alphanumeric()).collect();
         if squished.chars().count() >= 3 {
             let q2 = enc(&squished);
-            if let Some(v) = gh_get(&format!(
-                "https://api.github.com/search/users?q={}&per_page=3",
-                q2
-            )) {
+            if let Some(v) = gh_get(&format!("{}/search/users?q={}&per_page=3", base, q2)) {
                 n += harvest_users(&v, out, 3);
             }
         }
@@ -617,6 +677,10 @@ fn src_github(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) 
     if n > 0 {
         sources.push(format!("GitHub({})", n));
     }
+}
+
+fn src_github(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+    src_github_with_base(query, "https://api.github.com", out, sources);
 }
 
 /// 5) Brave Search — exe yanı öncelikli, yedek appdata (ücretsiz anahtar).
@@ -1538,54 +1602,83 @@ fn parse_searxng(body: &str) -> Vec<(String, String, String)> {
     out
 }
 
-/// Tek sayfayı havuzda gez — instance başına tek deneme (havuz zaten retry görevi görür).
-fn src_searxng_page(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>, pageno: u8) {
-    for inst in SEARXNG_INSTANCES {
-        let url = format!(
-            "{}/search?q={}&format=json&categories=general&language=all&pageno={}&safesearch=0",
-            inst,
-            enc(query),
-            pageno
-        );
-        // with_retry yok — ölü instance'ta takılma, sonrakine geç.
-        let Ok(resp) = agent()
-            .get(&url)
-            .set("User-Agent", ua_rot())
-            .set("Accept", "application/json")
-            .set("Accept-Charset", "utf-8")
-            .call()
-        else {
-            continue;
-        };
-        let ct = resp.header("content-type").unwrap_or("").to_lowercase();
-        if !ct.contains("json") {
-            continue;
-        }
-        let Ok(body) = resp.into_string() else {
-            continue;
-        };
-        let rows = parse_searxng(&body);
-        if rows.is_empty() {
-            continue;
-        }
-        let mut n = 0;
-        // limit artışı: SearXNG-p1 10→20
-        for (ti, ur, sn) in rows.into_iter().take(20) {
-            out.push(Candidate {
-                title: ti,
-                url: ur,
-                snippet: sn.chars().take(400).collect(),
-                source: "searxng".into(),
-                depth: 0,
-                page: String::new(),
+/// Tek sayfayı havuzda paralel gruplarla dene — ilk dolu sonuçta hemen dön.
+const SEARXNG_BATCH_SIZE: usize = 6;
+const SEARXNG_BATCH_DEADLINE: Duration = Duration::from_secs(7);
+
+fn src_searxng_page_with_instances(
+    query: &str,
+    out: &mut Vec<Candidate>,
+    sources: &mut Vec<String>,
+    pageno: u8,
+    instances: &[&str],
+) {
+    let q_enc = enc(query);
+    for batch in instances.chunks(SEARXNG_BATCH_SIZE) {
+        let (tx, rx) = mpsc::channel::<Option<Vec<(String, String, String)>>>();
+        for &inst in batch {
+            let url = format!(
+                "{}/search?q={}&format=json&categories=general&language=all&pageno={}&safesearch=0",
+                inst.trim_end_matches('/'),
+                q_enc,
+                pageno
+            );
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                // with_retry yok — ölü instance'ta takılma.
+                let rows = agent()
+                    .get(&url)
+                    .set("User-Agent", ua_rot())
+                    .set("Accept", "application/json")
+                    .set("Accept-Charset", "utf-8")
+                    .call()
+                    .ok()
+                    .and_then(|resp| {
+                        let ct = resp.header("content-type").unwrap_or("").to_lowercase();
+                        if !ct.contains("json") {
+                            return None;
+                        }
+                        let body = resp.into_string().ok()?;
+                        let parsed = parse_searxng(&body);
+                        if parsed.is_empty() { None } else { Some(parsed) }
+                    });
+                let _ = tx.send(rows);
             });
-            n += 1;
         }
-        if n > 0 {
-            sources.push(format!("SearXNG({})", n));
+        drop(tx);
+        let deadline = Instant::now() + SEARXNG_BATCH_DEADLINE;
+        let mut winner: Option<Vec<(String, String, String)>> = None;
+        collect_with_deadline(rx, batch.len(), deadline, |item| {
+            if let Some(rows) = item {
+                winner = Some(rows);
+                return false;
+            }
+            true
+        });
+        if let Some(rows) = winner {
+            let mut n = 0;
+            // limit artışı: SearXNG-p1 10→20
+            for (ti, ur, sn) in rows.into_iter().take(20) {
+                out.push(Candidate {
+                    title: ti,
+                    url: ur,
+                    snippet: sn.chars().take(400).collect(),
+                    source: "searxng".into(),
+                    depth: 0,
+                    page: String::new(),
+                });
+                n += 1;
+            }
+            if n > 0 {
+                sources.push(format!("SearXNG({})", n));
+            }
+            return;
         }
-        return;
     }
+}
+
+fn src_searxng_page(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>, pageno: u8) {
+    src_searxng_page_with_instances(query, out, sources, pageno, &SEARXNG_INSTANCES);
 }
 
 /// SearXNG 1. sayfa (her aramada).
@@ -4186,19 +4279,17 @@ fn parse_wikiara(body: &str, dil: &str) -> Vec<(String, String, String)> {
     out
 }
 
-/// 45) WikiAra tam-metin (TR + EN) — ?curid= bağlantılı, iki etiketli.
-fn src_wikiara(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
-    for dil in ["tr", "en"] {
-        let Some(body) = get_text(&format!(
-            // limit artışı: WikiAra 6→10
-            "https://{}.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit=10&format=json&utf8=",
-            dil,
-            enc(query)
-        )) else {
+fn emit_wikiara_from_bodies(
+    bodies: &[(&'static str, Option<String>); 2],
+    out: &mut Vec<Candidate>,
+    sources: &mut Vec<String>,
+) {
+    for (dil, maybe_body) in bodies {
+        let Some(body) = maybe_body else {
             continue;
         };
         let mut n = 0;
-        for (ti, ur, sn) in parse_wikiara(&body, dil).into_iter().take(10) {
+        for (ti, ur, sn) in parse_wikiara(body, dil).into_iter().take(10) {
             out.push(Candidate {
                 title: ti,
                 url: ur,
@@ -4213,6 +4304,13 @@ fn src_wikiara(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>)
             sources.push(format!("WikiAra-{}({})", dil, n));
         }
     }
+}
+
+/// 45) WikiAra tam-metin (TR + EN) — ?curid= bağlantılı, iki etiketli.
+#[allow(dead_code)]
+fn src_wikiara(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+    let bodies = fetch_wiki_search_bodies(query);
+    emit_wikiara_from_bodies(&bodies, out, sources);
 }
 
 /// Deezer gövdesinden (şarkı-başlığı, link, tür+sanatçı) çıkarır — data yoksa boş.
@@ -5316,12 +5414,22 @@ fn parse_nuget(body: &str) -> Vec<(String, String, String)> {
     out
 }
 
-/// 61) NuGet — 2 aşamalı (index→sorgu), anahtarsız.
-fn src_nuget(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
-    // Önce sorgu adresini çöz, bulunamazsa yedek adrese düş.
-    let adres = get_text("https://api.nuget.org/v3/index.json")
-        .and_then(|b| parse_nuget_index(&b))
-        .unwrap_or_else(|| "https://azuresearch-usnc.nuget.org/query".to_string());
+/// NuGet sorgu uç noktası önbelleği (süreç ömründe en fazla bir kez index.json okunur).
+static NUGET_QUERY_URL: OnceLock<String> = OnceLock::new();
+
+fn src_nuget_with_cache(
+    query: &str,
+    index_url: &str,
+    cache: &OnceLock<String>,
+    out: &mut Vec<Candidate>,
+    sources: &mut Vec<String>,
+) {
+    // Sorgu adresini süreç boyunca bir kez çöz, bulunamazsa yedek adrese düş.
+    let adres = cache.get_or_init(|| {
+        get_text(index_url)
+            .and_then(|b| parse_nuget_index(&b))
+            .unwrap_or_else(|| "https://azuresearch-usnc.nuget.org/query".to_string())
+    });
     let Some(body) = get_text(&format!("{}?q={}&take=8", adres.trim_end_matches('/'), enc(query)))
     else {
         return;
@@ -5341,6 +5449,17 @@ fn src_nuget(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
     if n > 0 {
         sources.push(format!("NuGet({})", n));
     }
+}
+
+/// 61) NuGet — önbellekli index→sorgu, anahtarsız.
+fn src_nuget(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+    src_nuget_with_cache(
+        query,
+        "https://api.nuget.org/v3/index.json",
+        &NUGET_QUERY_URL,
+        out,
+        sources,
+    );
 }
 
 /// PubDev arama gövdesinden ilk 5 paket adını çıkarır.
@@ -5383,19 +5502,37 @@ fn parse_pubdev_detail(body: &str) -> (String, String) {
     (surum, acik)
 }
 
-/// 62) PubDev — 2 aşamalı (arama→5 detay sıralı), anahtarsız.
-fn src_pubdev(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
-    let Some(body) = get_text(&format!("https://pub.dev/api/search?q={}", enc(query))) else {
+/// 62) PubDev — 2 aşamalı (arama→en fazla 5 paralel detay), anahtarsız.
+fn src_pubdev_with_base(
+    query: &str,
+    base: &str,
+    out: &mut Vec<Candidate>,
+    sources: &mut Vec<String>,
+) {
+    let base = base.trim_end_matches('/');
+    let Some(body) = get_text(&format!("{}/api/search?q={}", base, enc(query))) else {
         return;
     };
-    let paketler = parse_pubdev_search(&body);
+    let paketler: Vec<String> = parse_pubdev_search(&body).into_iter().take(5).collect();
     if paketler.is_empty() {
         return;
     }
+    let details: Vec<(String, Option<String>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = paketler
+            .iter()
+            .map(|paket| {
+                let url = format!("{}/api/packages/{}", base, paket);
+                s.spawn(move || (paket.clone(), get_text(&url)))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect()
+    });
     let mut n = 0;
-    // 5 detay isteği sıralı atılır (tek thread, yavaş ama kibar).
-    for paket in paketler.into_iter().take(5) {
-        let Some(dbody) = get_text(&format!("https://pub.dev/api/packages/{}", paket)) else {
+    for (paket, maybe_dbody) in details {
+        let Some(dbody) = maybe_dbody else {
             continue;
         };
         let (surum, acik) = parse_pubdev_detail(&dbody);
@@ -5420,6 +5557,10 @@ fn src_pubdev(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) 
     if n > 0 {
         sources.push(format!("PubDev({})", n));
     }
+}
+
+fn src_pubdev(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+    src_pubdev_with_base(query, "https://pub.dev", out, sources);
 }
 
 /// MusicBrainz gövdesinden (sanatçı-adı, detay-url, not) çıkarır — artists yoksa boş döner.
@@ -5908,15 +6049,30 @@ fn parse_fandom(body: &str, wiki: &str) -> Vec<(String, String, String)> {
     out
 }
 
-/// 69) Fandom 3 wiki araması (starwars+minecraft+marvel, anahtarsız).
-fn src_fandom(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+/// 69) Fandom 3 wiki paralel araması (starwars+minecraft+marvel, anahtarsız).
+fn src_fandom_with<F>(
+    query: &str,
+    url_for_wiki: F,
+    out: &mut Vec<Candidate>,
+    sources: &mut Vec<String>,
+) where
+    F: Fn(&str, &str) -> String + Sync,
+{
+    let q_enc = enc(query);
+    let wikis = ["starwars", "minecraft", "marvel"];
+    let results: Vec<(&str, Option<String>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = wikis
+            .iter()
+            .map(|&wiki| {
+                let url = url_for_wiki(wiki, &q_enc);
+                s.spawn(move || (wiki, get_text(&url)))
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
     let mut n = 0;
-    for wiki in ["starwars", "minecraft", "marvel"] {
-        let Some(body) = get_text(&format!(
-            "https://{}.fandom.com/api.php?action=query&list=search&srsearch={}&srlimit=3&format=json&utf8=",
-            wiki,
-            enc(query)
-        )) else {
+    for (wiki, maybe_body) in results {
+        let Some(body) = maybe_body else {
             continue;
         };
         for (ti, ur, sn) in parse_fandom(&body, wiki).into_iter().take(3) {
@@ -5934,6 +6090,20 @@ fn src_fandom(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) 
     if n > 0 {
         sources.push(format!("Fandom({})", n));
     }
+}
+
+fn src_fandom(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+    src_fandom_with(
+        query,
+        |wiki, q_enc| {
+            format!(
+                "https://{}.fandom.com/api.php?action=query&list=search&srsearch={}&srlimit=3&format=json&utf8=",
+                wiki, q_enc
+            )
+        },
+        out,
+        sources,
+    );
 }
 
 /// Arşiv gövdesinden (başlık, detay-url, tür+a açıklama) çıkarır.
@@ -6884,6 +7054,10 @@ pub fn fetch_page(url: &str) -> Option<PageData> {
 }
 
 fn fetch_page_inner(url: &str, follow_hubs: bool) -> Option<PageData> {
+    fetch_page_inner_with_hubs(url, follow_hubs, &HUBS)
+}
+
+fn fetch_page_inner_with_hubs(url: &str, follow_hubs: bool, hub_domains: &[&str]) -> Option<PageData> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return None;
     }
@@ -7015,16 +7189,26 @@ fn fetch_page_inner(url: &str, follow_hubs: bool) -> Option<PageData> {
             links.push(("(metin içi)".to_string(), u));
         }
     }
-    // hub takibi: linktree/about.me vb. bir katman daha açılır
+    // hub takibi: linktree/about.me vb. bir katman daha paralel açılır
     if follow_hubs {
         let hubs: Vec<String> = links
             .iter()
-            .filter(|(_, u)| HUBS.iter().any(|h| host_of(u).contains(h)))
+            .filter(|(_, u)| hub_domains.iter().any(|h| host_of(u).contains(h)))
             .take(3)
             .map(|(_, u)| u.clone())
             .collect();
-        for h in hubs {
-            if let Some(sub) = fetch_page_inner(&h, false) {
+        if !hubs.is_empty() {
+            let sub_pages: Vec<Option<PageData>> = std::thread::scope(|s| {
+                let handles: Vec<_> = hubs
+                    .iter()
+                    .map(|h| s.spawn(move || fetch_page_inner_with_hubs(h, false, hub_domains)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().ok().flatten())
+                    .collect()
+            });
+            for sub in sub_pages.into_iter().flatten() {
                 for (a, u) in sub.links.into_iter().take(6) {
                     if links.len() >= 22 {
                         break;
@@ -7033,9 +7217,9 @@ fn fetch_page_inner(url: &str, follow_hubs: bool) -> Option<PageData> {
                         links.push((format!("hub: {}", a.chars().take(100).collect::<String>()), u));
                     }
                 }
-            }
-            if links.len() >= 22 {
-                break;
+                if links.len() >= 22 {
+                    break;
+                }
             }
         }
     }
@@ -7075,124 +7259,99 @@ pub fn apinex_contents(url: &str) -> Option<(String, String)> {
     Some((title, md.chars().take(3000).collect()))
 }
 
-/// Ana giriş: deep=true ise 2. halka taraması da yapılır.
-/// 1. halka kaynakları paralel çalışır (toplam süre ~en yavaş kaynak).
-pub fn live_search(query: &str, deep: bool, apx: u8) -> (Vec<Candidate>, Vec<String>, Vec<String>, f64) {
-    let q = query.to_string();
-    let mk = |f: fn(&str, &mut Vec<Candidate>, &mut Vec<String>)| {
-        let qq = q.clone();
+/// Aşama zaman sınırları — yavaş/asılı kaynaklar aramayı kilitlemesin.
+const PHASE1_DEADLINE: Duration = Duration::from_secs(8);
+const PHASE2_APINEX_DEADLINE: Duration = Duration::from_secs(6);
+const RING2_DEADLINE: Duration = Duration::from_secs(6);
+
+/// Kanaldan en fazla `expected` sonucu `deadline` dolana kadar toplar.
+/// `on_item` false dönerse toplamayı erken keser. Geciken thread'ler kanal
+/// düştüğünde paniklemeden çıkar.
+fn collect_with_deadline<T>(
+    rx: mpsc::Receiver<T>,
+    expected: usize,
+    deadline: Instant,
+    mut on_item: impl FnMut(T) -> bool,
+) {
+    for _ in 0..expected {
+        let now = Instant::now();
+        let item = if let Some(rem) = deadline.checked_duration_since(now) {
+            match rx.recv_timeout(rem) {
+                Ok(v) => v,
+                Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break;
+                }
+            }
+        } else {
+            match rx.try_recv() {
+                Ok(v) => v,
+                Err(_) => break,
+            }
+        };
+        if !on_item(item) {
+            break;
+        }
+    }
+}
+
+fn spawn_source_jobs(
+    query: &str,
+    fns: &[fn(&str, &mut Vec<Candidate>, &mut Vec<String>)],
+    tx: &mpsc::Sender<(Vec<Candidate>, Vec<String>)>,
+) -> usize {
+    for &f in fns {
+        let qq = query.to_string();
+        let tx = tx.clone();
         std::thread::spawn(move || {
             let mut o = Vec::new();
             let mut s = Vec::new();
             f(&qq, &mut o, &mut s);
-            (o, s)
-        })
-    };
-    // 1. faz: ücretsiz kaynaklar (hep paralel).
-    let mut free_jobs = vec![
-        mk(src_ddg_ia),
-        mk(src_wiki_os),
-        mk(src_wiki_full),
-        mk(src_wikidata),
-        mk(src_dbpedia),
-        mk(src_github),
-        mk(src_stack),
-        mk(src_so_users),
-        mk(src_hn),
-        mk(src_openalex),
-        mk(src_npm),
-        mk(src_crates),
-        mk(src_arxiv),
-        mk(src_mastodon),
-        mk(src_bsky),
-        mk(src_brave),
-        mk(src_wiby),
-        mk(src_searxng),
-        mk(src_cc),
-        mk(src_exa),
-        mk(src_tavily),
-        mk(src_serper),
-        mk(src_langsearch),
-        mk(src_ddg_html),
-        mk(src_bing),
-        mk(src_google),
-        mk(src_marginalia),
-        mk(src_gnews),
-        mk(src_youtube),
-        mk(src_semscholar),
-        mk(src_crossref),
-        mk(src_orcid),
-        mk(src_gdelt),
-        mk(src_openlib),
-        mk(src_bing_sosyal),
-        mk(src_yahoo),
-        mk(src_ecosia),
-        mk(src_braveweb),
-        mk(src_yandex),
-        mk(src_qwant),
-        mk(src_reddit),
-        mk(src_wikiara),
-        mk(src_deezer),
-        mk(src_nominatim),
-        mk(src_gbooks),
-        mk(src_europepmc),
-        mk(src_gitlab),
-        mk(src_dockerhub),
-        mk(src_huggingface),
-        mk(src_codeberg),
-        mk(src_maven),
-        mk(src_rubygems),
-        mk(src_packagist),
-        mk(src_hex),
-        mk(src_itunes),
-        mk(src_pubmed),
-        mk(src_nuget),
-        mk(src_pubdev),
-        mk(src_musicbrainz),
-        mk(src_tvmaze),
-        mk(src_dailymotion),
-        mk(src_peertube),
-        mk(src_dictionary),
-        mk(src_commons),
-        mk(src_fandom),
-        mk(src_intarchive),
-        mk(src_medium),
-        mk(src_substack),
-        mk(src_coingecko),
-        mk(src_odysee),
-        mk(src_mixcloud),
-        mk(src_radio),
-        mk(src_gutendex),
-        mk(src_seznam),
-        mk(src_mwmbl),
-    ];
-    // Derin modda SearXNG 2. sayfa da paralel koşar.
-    if deep {
-        free_jobs.push(mk(src_searxng_p2));
-        free_jobs.push(mk(src_google_p2));
-        free_jobs.push(mk(src_bing_p2));
+            let _ = tx.send((o, s));
+        });
     }
+    fns.len()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_search_pipeline(
+    query: &str,
+    deep: bool,
+    apx: u8,
+    has_apx: bool,
+    phase1_fns: &[fn(&str, &mut Vec<Candidate>, &mut Vec<String>)],
+    apinex_fns: &[fn(&str, &mut Vec<Candidate>, &mut Vec<String>)],
+    page_fetcher: fn(&str) -> Option<PageData>,
+    phase1_deadline: Duration,
+    phase2_deadline: Duration,
+    ring2_deadline: Duration,
+) -> (Vec<Candidate>, Vec<String>, Vec<String>, f64) {
+    // 1. faz: ücretsiz kaynaklar (hep paralel, zaman sınırlı).
+    // apx == 2 ise Apinex 2. faz işleri 1. faz ile birlikte paralel başlar.
+    let (tx, rx) = mpsc::channel::<(Vec<Candidate>, Vec<String>)>();
+    let mut expected = spawn_source_jobs(query, phase1_fns, &tx);
+    if has_apx && apx == 2 {
+        expected += spawn_source_jobs(query, apinex_fns, &tx);
+    }
+    drop(tx);
+
     let mut out: Vec<Candidate> = Vec::new();
     let mut sources: Vec<String> = Vec::new();
-    for j in free_jobs {
-        if let Ok((mut o, mut s)) = j.join() {
+    collect_with_deadline(rx, expected, Instant::now() + phase1_deadline, |(mut o, mut s)| {
+        out.append(&mut o);
+        sources.append(&mut s);
+        true
+    });
+
+    // 2. faz: apx == 1 (zayıfken <10 aday) — 1. faz biter bitmez veya zaman aşımında kontrol edilir.
+    if has_apx && apx == 1 && out.len() < 10 && !apinex_fns.is_empty() {
+        let (ptx, prx) = mpsc::channel::<(Vec<Candidate>, Vec<String>)>();
+        let p_expected = spawn_source_jobs(query, apinex_fns, &ptx);
+        drop(ptx);
+        collect_with_deadline(prx, p_expected, Instant::now() + phase2_deadline, |(mut o, mut s)| {
             out.append(&mut o);
             sources.append(&mut s);
-        }
-    }
-    // 2. faz: Apinex — apx: 0=kapalı, 1=zayıfken (<10 aday), 2=her zaman.
-    let use_apx = apinex_key().is_some() && (apx == 2 || (apx == 1 && out.len() < 10));
-    if use_apx {
-        let mut paid = vec![mk(src_apinex), mk(src_apinex_twitter)];
-        if deep {
-            paid.push(mk(src_apinex_research));
-        }
-        for j in paid {
-            if let Ok((mut o, mut s)) = j.join() {
-                out.append(&mut o);
-                sources.append(&mut s);
-            }
-        }
+            true
+        });
     }
 
     // Suskun kaynaklar (UI'da gri görünür).
@@ -7233,7 +7392,7 @@ pub fn live_search(query: &str, deep: bool, apx: u8) -> (Vec<Candidate>, Vec<Str
     let mut seen = std::collections::HashSet::new();
     out.retain(|c| seen.insert(norm_url(&c.url)));
 
-    // 2. halka: akıllı tohum — önce yüksek sinyalli kaynaklar, alaka kapılı.
+    // 2. halka: akıllı tohum — önce yüksek sinyalli kaynaklar, alaka kapılı, zaman sınırlı.
     if deep && !out.is_empty() {
         fn seed_rank(c: &Candidate) -> u8 {
             match c.source.as_str() {
@@ -7259,14 +7418,21 @@ pub fn live_search(query: &str, deep: bool, apx: u8) -> (Vec<Candidate>, Vec<Str
             .take(8)
             .map(|i| out[i].url.clone())
             .collect();
-        let mut handles = Vec::new();
+        let seed_count = seeds.len();
+        let (rtx, rrx) = mpsc::channel::<(String, Option<PageData>)>();
         for url in seeds {
-            handles.push(std::thread::spawn(move || (url.clone(), fetch_page(&url))));
+            let rtx = rtx.clone();
+            std::thread::spawn(move || {
+                let page = page_fetcher(&url);
+                let _ = rtx.send((url, page));
+            });
         }
+        drop(rtx);
         let mut ring2: Vec<Candidate> = Vec::new();
-        for h in handles {
-            let Ok((url, page)) = h.join() else { continue };
-            let Some(p) = page else { continue };
+        collect_with_deadline(rrx, seed_count, Instant::now() + ring2_deadline, |(url, page)| {
+            let Some(p) = page else {
+                return true;
+            };
             // sayfa metnini tohum adaya işle
             if let Some(seed) = out.iter_mut().find(|c| c.url == url) {
                 if !p.title.is_empty() && seed.title.len() < 8 {
@@ -7293,11 +7459,8 @@ pub fn live_search(query: &str, deep: bool, apx: u8) -> (Vec<Candidate>, Vec<Str
                     break;
                 }
             }
-            // derin halka cap artışı: 24→32
-            if ring2.len() >= 32 {
-                break;
-            }
-        }
+            ring2.len() < 32
+        });
         if !ring2.is_empty() {
             sources.push(format!("DerinHalka(+{})", ring2.len()));
             out.extend(ring2);
@@ -7305,6 +7468,110 @@ pub fn live_search(query: &str, deep: bool, apx: u8) -> (Vec<Candidate>, Vec<Str
     }
 
     (out, sources, silent, take_cost_usd())
+}
+
+/// Ana giriş: deep=true ise 2. halka taraması da yapılır.
+/// 1. halka kaynakları paralel çalışır ve aşama zaman sınırlarıyla toplanır.
+pub fn live_search(query: &str, deep: bool, apx: u8) -> (Vec<Candidate>, Vec<String>, Vec<String>, f64) {
+    let mut phase1: Vec<fn(&str, &mut Vec<Candidate>, &mut Vec<String>)> = vec![
+        src_ddg_ia,
+        src_wiki_os,
+        src_wiki_combined,
+        src_wikidata,
+        src_dbpedia,
+        src_github,
+        src_stack,
+        src_so_users,
+        src_hn,
+        src_openalex,
+        src_npm,
+        src_crates,
+        src_arxiv,
+        src_mastodon,
+        src_bsky,
+        src_brave,
+        src_wiby,
+        src_searxng,
+        src_cc,
+        src_exa,
+        src_tavily,
+        src_serper,
+        src_langsearch,
+        src_ddg_html,
+        src_bing,
+        src_google,
+        src_marginalia,
+        src_gnews,
+        src_youtube,
+        src_semscholar,
+        src_crossref,
+        src_orcid,
+        src_gdelt,
+        src_openlib,
+        src_bing_sosyal,
+        src_yahoo,
+        src_ecosia,
+        src_braveweb,
+        src_yandex,
+        src_qwant,
+        src_reddit,
+        src_deezer,
+        src_nominatim,
+        src_gbooks,
+        src_europepmc,
+        src_gitlab,
+        src_dockerhub,
+        src_huggingface,
+        src_codeberg,
+        src_maven,
+        src_rubygems,
+        src_packagist,
+        src_hex,
+        src_itunes,
+        src_pubmed,
+        src_nuget,
+        src_pubdev,
+        src_musicbrainz,
+        src_tvmaze,
+        src_dailymotion,
+        src_peertube,
+        src_dictionary,
+        src_commons,
+        src_fandom,
+        src_intarchive,
+        src_medium,
+        src_substack,
+        src_coingecko,
+        src_odysee,
+        src_mixcloud,
+        src_radio,
+        src_gutendex,
+        src_seznam,
+        src_mwmbl,
+    ];
+    // Derin modda SearXNG/Google/Bing 2. sayfalar da paralel koşar.
+    if deep {
+        phase1.push(src_searxng_p2);
+        phase1.push(src_google_p2);
+        phase1.push(src_bing_p2);
+    }
+    let mut apinex: Vec<fn(&str, &mut Vec<Candidate>, &mut Vec<String>)> =
+        vec![src_apinex, src_apinex_twitter];
+    if deep {
+        apinex.push(src_apinex_research);
+    }
+    run_search_pipeline(
+        query,
+        deep,
+        apx,
+        apinex_key().is_some(),
+        &phase1,
+        &apinex,
+        fetch_page,
+        PHASE1_DEADLINE,
+        PHASE2_APINEX_DEADLINE,
+        RING2_DEADLINE,
+    )
 }
 
 #[cfg(test)]
@@ -8479,6 +8746,890 @@ mod tests {
         let mut s = Vec::new();
         src_mwmbl("rust", &mut o, &mut s);
         assert!(!o.is_empty(), "Mwmbl sonuç dönmedi");
+    }
+
+    // =========================================================================
+    // Deterministic mock-HTTP concurrency, caching & deadline regression tests
+    // =========================================================================
+
+    static MOCK_TIMING_LOCK: Mutex<()> = Mutex::new(());
+
+    struct MockStats {
+        total_reqs: AtomicUsize,
+        in_flight: AtomicUsize,
+        max_in_flight: AtomicUsize,
+        hits_by_prefix: Mutex<HashMap<String, usize>>,
+    }
+
+    impl MockStats {
+        fn new() -> Self {
+            Self {
+                total_reqs: AtomicUsize::new(0),
+                in_flight: AtomicUsize::new(0),
+                max_in_flight: AtomicUsize::new(0),
+                hits_by_prefix: Mutex::new(HashMap::new()),
+            }
+        }
+
+        fn record_enter(&self, path: &str) {
+            self.total_reqs.fetch_add(1, Ordering::SeqCst);
+            let cur = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut prev = self.max_in_flight.load(Ordering::SeqCst);
+            while cur > prev {
+                match self.max_in_flight.compare_exchange_weak(
+                    prev,
+                    cur,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                ) {
+                    Ok(_) => break,
+                    Err(v) => prev = v,
+                }
+            }
+            if let Ok(mut m) = self.hits_by_prefix.lock() {
+                let key = path.split('?').next().unwrap_or(path).to_string();
+                *m.entry(key).or_insert(0) += 1;
+            }
+        }
+
+        fn record_exit(&self) {
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        }
+
+        fn hits(&self, path: &str) -> usize {
+            self.hits_by_prefix
+                .lock()
+                .ok()
+                .and_then(|m| m.get(path).copied())
+                .unwrap_or(0)
+        }
+    }
+
+    struct MockServer {
+        port: u16,
+        stats: std::sync::Arc<MockStats>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl MockServer {
+        fn start<F>(handler: F) -> Self
+        where
+            F: Fn(&str) -> (u16, &'static str, Duration, String) + Send + Sync + 'static,
+        {
+            use std::io::{Read, Write};
+            use std::net::TcpListener;
+            use std::sync::atomic::AtomicBool;
+            use std::sync::Arc;
+
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).expect("set_nonblocking");
+            let stats = Arc::new(MockStats::new());
+            let stop = Arc::new(AtomicBool::new(false));
+            let handler = Arc::new(handler);
+
+            let stats_bg = Arc::clone(&stats);
+            let stop_bg = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop_bg.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let h = Arc::clone(&handler);
+                            let st = Arc::clone(&stats_bg);
+                            std::thread::spawn(move || {
+                                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                                let mut buf = [0u8; 4096];
+                                let n = stream.read(&mut buf).unwrap_or(0);
+                                let req = String::from_utf8_lossy(&buf[..n]);
+                                let path = req
+                                    .lines()
+                                    .next()
+                                    .and_then(|l| l.split_whitespace().nth(1))
+                                    .unwrap_or("/")
+                                    .to_string();
+                                st.record_enter(&path);
+                                let (code, ct, delay, body) = h(&path);
+                                if !delay.is_zero() {
+                                    std::thread::sleep(delay);
+                                }
+                                let status_text = match code {
+                                    200 => "OK",
+                                    404 => "Not Found",
+                                    _ => "Error",
+                                };
+                                let resp = format!(
+                                    "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    code,
+                                    status_text,
+                                    ct,
+                                    body.len(),
+                                    body
+                                );
+                                let _ = stream.write_all(resp.as_bytes());
+                                let _ = stream.flush();
+                                st.record_exit();
+                            });
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+
+            Self { port, stats, stop }
+        }
+
+        fn base_url(&self) -> String {
+            format!("http://127.0.0.1:{}", self.port)
+        }
+    }
+
+    impl Drop for MockServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn parallel_pubdev_details_200ms() {
+        let _guard = MOCK_TIMING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let srv = MockServer::start(|path| {
+            if path.starts_with("/api/search") {
+                (
+                    200,
+                    "application/json",
+                    Duration::from_millis(200),
+                    r#"{"packages":[{"package":"pkg1"},{"package":"pkg2"},{"package":"pkg3"},{"package":"pkg4"},{"package":"pkg5"}]}"#.to_string(),
+                )
+            } else {
+                let pkg = path.rsplit('/').next().unwrap_or("pkg");
+                (
+                    200,
+                    "application/json",
+                    Duration::from_millis(200),
+                    format!(
+                        r#"{{"latest":{{"version":"1.0.0","pubspec":{{"description":"Desc for {}"}}}}}}"#,
+                        pkg
+                    ),
+                )
+            }
+        });
+        let mut out = Vec::new();
+        let mut sources = Vec::new();
+        let t0 = Instant::now();
+        src_pubdev_with_base("flutter", &srv.base_url(), &mut out, &mut sources);
+        let elapsed = t0.elapsed();
+
+        assert_eq!(out.len(), 5, "expected 5 pubdev candidates");
+        assert!(sources.iter().any(|s| s == "PubDev(5)"));
+        assert!(
+            srv.stats.max_in_flight.load(Ordering::SeqCst) >= 2,
+            "src_pubdev detail calls must execute in parallel"
+        );
+        assert!(
+            elapsed < Duration::from_millis(950),
+            "src_pubdev took {:?} (expected parallel < 950ms; serial >= 1200ms)",
+            elapsed
+        );
+    }
+
+    #[test]
+    fn parallel_searxng_first_winner_200ms() {
+        let _guard = MOCK_TIMING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let srv = MockServer::start(|path| {
+            if path.starts_with("/fast/search") {
+                (
+                    200,
+                    "application/json",
+                    Duration::from_millis(200),
+                    r#"{"results":[{"title":"Fast Hit","url":"https://fast.example/1","content":"Fast snippet"}]}"#.to_string(),
+                )
+            } else {
+                (
+                    200,
+                    "application/json",
+                    Duration::from_millis(1200),
+                    r#"{"results":[]}"#.to_string(),
+                )
+            }
+        });
+        let base = srv.base_url();
+        let s1 = format!("{}/slow1", base);
+        let s2 = format!("{}/slow2", base);
+        let s3 = format!("{}/slow3", base);
+        let s4 = format!("{}/slow4", base);
+        let s5 = format!("{}/slow5", base);
+        let fast = format!("{}/fast", base);
+        let instances = [
+            s1.as_str(),
+            s2.as_str(),
+            s3.as_str(),
+            s4.as_str(),
+            s5.as_str(),
+            fast.as_str(),
+        ];
+
+        let mut out = Vec::new();
+        let mut sources = Vec::new();
+        let t0 = Instant::now();
+        src_searxng_page_with_instances("rust", &mut out, &mut sources, 1, &instances);
+        let elapsed = t0.elapsed();
+
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].url, "https://fast.example/1");
+        assert!(sources.iter().any(|s| s == "SearXNG(1)"));
+        assert!(
+            elapsed < Duration::from_millis(900),
+            "src_searxng_page took {:?} (expected parallel < 900ms)",
+            elapsed
+        );
+    }
+
+    #[test]
+    fn parallel_fandom_wikis_200ms() {
+        let _guard = MOCK_TIMING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let srv = MockServer::start(|path| {
+            let wiki = path.trim_start_matches('/').split('?').next().unwrap_or("w");
+            (
+                200,
+                "application/json",
+                Duration::from_millis(200),
+                format!(
+                    r#"{{"query":{{"search":[{{"title":"{} Entry","pageid":42,"snippet":"Summary"}}]}}}}"#,
+                    wiki
+                ),
+            )
+        });
+        let base = srv.base_url();
+        let mut out = Vec::new();
+        let mut sources = Vec::new();
+        let t0 = Instant::now();
+        src_fandom_with(
+            "luke",
+            |wiki, q| format!("{}/{}?q={}", base, wiki, q),
+            &mut out,
+            &mut sources,
+        );
+        let elapsed = t0.elapsed();
+
+        assert_eq!(out.len(), 3);
+        assert!(sources.iter().any(|s| s == "Fandom(3)"));
+        assert!(
+            srv.stats.max_in_flight.load(Ordering::SeqCst) >= 2,
+            "src_fandom wikis must execute in parallel"
+        );
+        assert!(
+            elapsed < Duration::from_millis(550),
+            "src_fandom took {:?} (expected parallel < 550ms; serial >= 600ms)",
+            elapsed
+        );
+    }
+
+    #[test]
+    fn parallel_github_queries_and_fallback_200ms() {
+        let _guard = MOCK_TIMING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let srv = MockServer::start(|path| {
+            if path.starts_with("/search/repositories") {
+                (
+                    200,
+                    "application/json",
+                    Duration::from_millis(200),
+                    r#"{"items":[{"full_name":"org/repo","html_url":"https://github.com/org/repo","description":"A repo","stargazers_count":7}]}"#.to_string(),
+                )
+            } else {
+                (
+                    200,
+                    "application/json",
+                    Duration::from_millis(200),
+                    r#"{"items":[{"login":"alice","html_url":"https://github.com/alice"}]}"#.to_string(),
+                )
+            }
+        });
+        let mut out = Vec::new();
+        let mut sources = Vec::new();
+        let t0 = Instant::now();
+        src_github_with_base("alice", &srv.base_url(), &mut out, &mut sources);
+        let elapsed = t0.elapsed();
+
+        assert_eq!(out.len(), 2);
+        assert!(sources.iter().any(|s| s == "GitHub(2)"));
+        assert_eq!(srv.stats.total_reqs.load(Ordering::SeqCst), 2);
+        assert!(
+            srv.stats.max_in_flight.load(Ordering::SeqCst) >= 2,
+            "src_github repos and users must execute in parallel"
+        );
+        assert!(
+            elapsed < Duration::from_millis(550),
+            "src_github took {:?} (expected parallel < 550ms)",
+            elapsed
+        );
+
+        // Fallback runs only when both repos and users return zero items.
+        let srv_empty = MockServer::start(|path| {
+            if path.contains("aliveli") {
+                (
+                    200,
+                    "application/json",
+                    Duration::from_millis(20),
+                    r#"{"items":[{"login":"aliveli","html_url":"https://github.com/aliveli"}]}"#.to_string(),
+                )
+            } else {
+                (
+                    200,
+                    "application/json",
+                    Duration::from_millis(20),
+                    r#"{"items":[]}"#.to_string(),
+                )
+            }
+        });
+        let mut out2 = Vec::new();
+        let mut sources2 = Vec::new();
+        src_github_with_base("ali veli", &srv_empty.base_url(), &mut out2, &mut sources2);
+        assert_eq!(out2.len(), 1);
+        assert_eq!(srv_empty.stats.total_reqs.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn wiki_shared_tr_en_two_requests_max() {
+        let _guard = MOCK_TIMING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let srv = MockServer::start(|path| {
+            let lang = path.trim_start_matches('/').split('?').next().unwrap_or("tr");
+            (
+                200,
+                "application/json",
+                Duration::from_millis(200),
+                format!(
+                    r#"{{"query":{{"search":[
+                        {{"title":"{0} Bir","pageid":101,"snippet":"ilk"}},
+                        {{"title":"{0} Iki","pageid":102,"snippet":"iki"}}
+                    ]}}}}"#,
+                    lang
+                ),
+            )
+        });
+        let base = srv.base_url();
+        let mut out = Vec::new();
+        let mut sources = Vec::new();
+        let t0 = Instant::now();
+        src_wiki_combined_with(
+            "ankara",
+            |lang, q| format!("{}/{}?q={}", base, lang, q),
+            &mut out,
+            &mut sources,
+        );
+        let elapsed = t0.elapsed();
+
+        assert_eq!(
+            srv.stats.total_reqs.load(Ordering::SeqCst),
+            2,
+            "Wikipedia search must issue at most 2 HTTP requests (tr + en) shared across WikiTam and WikiAra"
+        );
+        assert!(sources.iter().any(|s| s == "WikiTam-tr(2)"));
+        assert!(sources.iter().any(|s| s == "WikiTam-en(2)"));
+        assert!(sources.iter().any(|s| s == "WikiAra-tr(2)"));
+        assert!(sources.iter().any(|s| s == "WikiAra-en(2)"));
+        assert!(srv.stats.max_in_flight.load(Ordering::SeqCst) >= 2);
+        assert!(elapsed < Duration::from_millis(550));
+    }
+
+    #[test]
+    fn nuget_index_cached_once() {
+        let _guard = MOCK_TIMING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let port_cell = std::sync::Arc::new(OnceLock::<u16>::new());
+        let port_for_handler = std::sync::Arc::clone(&port_cell);
+        let srv = MockServer::start(move |path| {
+            let port = *port_for_handler.get().unwrap();
+            if path.starts_with("/v3/index.json") {
+                (
+                    200,
+                    "application/json",
+                    Duration::from_millis(20),
+                    format!(
+                        r#"{{"resources":[{{"@type":"SearchQueryService","@id":"http://127.0.0.1:{}/query"}}]}}"#,
+                        port
+                    ),
+                )
+            } else {
+                (
+                    200,
+                    "application/json",
+                    Duration::from_millis(20),
+                    r#"{"data":[{"id":"Newtonsoft.Json","version":"13.0.3","projectUrl":"https://www.newtonsoft.com/json","description":"JSON framework"}]}"#.to_string(),
+                )
+            }
+        });
+        let _ = port_cell.set(srv.port);
+
+        let cache = OnceLock::new();
+        let index_url = format!("{}/v3/index.json", srv.base_url());
+        for _ in 0..3 {
+            let mut out = Vec::new();
+            let mut sources = Vec::new();
+            src_nuget_with_cache("json", &index_url, &cache, &mut out, &mut sources);
+            assert_eq!(out.len(), 1);
+            assert!(sources.iter().any(|s| s == "NuGet(1)"));
+        }
+        assert_eq!(
+            srv.stats.hits("/v3/index.json"),
+            1,
+            "NuGet index.json must be requested at most once"
+        );
+        assert_eq!(srv.stats.hits("/query"), 3);
+    }
+
+    #[test]
+    fn parallel_fetch_page_hubs_200ms() {
+        let _guard = MOCK_TIMING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let port_cell = std::sync::Arc::new(OnceLock::<u16>::new());
+        let port_for_handler = std::sync::Arc::clone(&port_cell);
+        let srv = MockServer::start(move |path| {
+            let port = *port_for_handler.get().unwrap();
+            let pad = " ".repeat(220);
+            if path == "/seed" {
+                let html = format!(
+                    "<html><head><title>Seed Page</title></head><body>\
+                     <a href=\"http://127.0.0.1:{0}/hub1\">Hub One</a>\
+                     <a href=\"http://127.0.0.1:{0}/hub2\">Hub Two</a>\
+                     <a href=\"http://127.0.0.1:{0}/hub3\">Hub Three</a>\
+                     {1}</body></html>",
+                    port, pad
+                );
+                (200, "text/html", Duration::from_millis(200), html)
+            } else {
+                let name = path.trim_start_matches('/');
+                let html = format!(
+                    "<html><head><title>{0}</title></head><body>\
+                     <a href=\"https://external.example/{0}\">External {0}</a>\
+                     {1}</body></html>",
+                    name, pad
+                );
+                (200, "text/html", Duration::from_millis(200), html)
+            }
+        });
+        let _ = port_cell.set(srv.port);
+
+        let seed_url = format!("http://localhost:{}/seed", srv.port);
+        let t0 = Instant::now();
+        let page = fetch_page_inner_with_hubs(&seed_url, true, &["127.0.0.1"])
+            .expect("seed page must parse");
+        let elapsed = t0.elapsed();
+
+        let hub_links: Vec<_> = page
+            .links
+            .iter()
+            .filter(|(a, _)| a.starts_with("hub: "))
+            .collect();
+        assert_eq!(hub_links.len(), 3, "expected 3 parallel hub links");
+        assert!(
+            srv.stats.max_in_flight.load(Ordering::SeqCst) >= 2,
+            "fetch_page_inner hubs must be fetched in parallel"
+        );
+        assert!(
+            elapsed < Duration::from_millis(750),
+            "fetch_page_inner hubs took {:?} (expected parallel < 750ms; serial >= 800ms)",
+            elapsed
+        );
+    }
+
+    #[test]
+    fn live_search_deadlines_and_apinex_modes() {
+        fn fast_src(q: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+            out.push(Candidate {
+                title: format!("{} fast result", q),
+                url: "https://fast.example/one".into(),
+                snippet: format!("relevant {}", q),
+                source: "github".into(),
+                depth: 0,
+                page: String::new(),
+            });
+            sources.push("GitHub(1)".into());
+        }
+        fn slow_src(_q: &str, out: &mut Vec<Candidate>, _sources: &mut Vec<String>) {
+            std::thread::sleep(Duration::from_millis(1200));
+            out.push(Candidate {
+                title: "late".into(),
+                url: "https://late.example/never".into(),
+                snippet: "late".into(),
+                source: "wiby".into(),
+                depth: 0,
+                page: String::new(),
+            });
+        }
+        fn p1_200ms(q: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+            std::thread::sleep(Duration::from_millis(200));
+            out.push(Candidate {
+                title: format!("{} p1", q),
+                url: "https://p1.example/a".into(),
+                snippet: q.into(),
+                source: "github".into(),
+                depth: 0,
+                page: String::new(),
+            });
+            sources.push("GitHub(1)".into());
+        }
+        fn apx_200ms(q: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+            std::thread::sleep(Duration::from_millis(200));
+            out.push(Candidate {
+                title: format!("{} apx", q),
+                url: "https://apx.example/b".into(),
+                snippet: q.into(),
+                source: "apinex".into(),
+                depth: 0,
+                page: String::new(),
+            });
+            sources.push("Apinex(1)".into());
+        }
+        fn many_src(q: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+            for i in 0..12 {
+                out.push(Candidate {
+                    title: format!("{} item {}", q, i),
+                    url: format!("https://many.example/{}", i),
+                    snippet: q.into(),
+                    source: "github".into(),
+                    depth: 0,
+                    page: String::new(),
+                });
+            }
+            sources.push("GitHub(12)".into());
+        }
+        fn ring2_two_seeds(q: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+            out.push(Candidate {
+                title: format!("{} seed fast", q),
+                url: "https://seed.example/fast".into(),
+                snippet: q.into(),
+                source: "github".into(),
+                depth: 0,
+                page: String::new(),
+            });
+            out.push(Candidate {
+                title: format!("{} seed slow", q),
+                url: "https://seed.example/slow".into(),
+                snippet: q.into(),
+                source: "github".into(),
+                depth: 0,
+                page: String::new(),
+            });
+            sources.push("GitHub(2)".into());
+        }
+        fn mock_page_fetcher(url: &str) -> Option<PageData> {
+            if url.ends_with("/slow") {
+                std::thread::sleep(Duration::from_millis(1200));
+            }
+            Some(PageData {
+                title: "Seed Title".into(),
+                text: "Fetched body text".into(),
+                links: vec![("Child Link".into(), "https://child.example/x".into())],
+                meta_desc: String::new(),
+                og_image: String::new(),
+            })
+        }
+
+        // 1) Phase 1 deadline caps stalled workers without blocking or panicking.
+        let t0 = Instant::now();
+        let (out, sources, silent, _) = run_search_pipeline(
+            "rustlang",
+            false,
+            0,
+            false,
+            &[fast_src, slow_src, slow_src],
+            &[],
+            mock_page_fetcher,
+            Duration::from_millis(250),
+            Duration::from_millis(250),
+            Duration::from_millis(250),
+        );
+        assert!(
+            t0.elapsed() < Duration::from_millis(550),
+            "Phase 1 exceeded deadline: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(out.len(), 1);
+        assert!(sources.iter().any(|s| s == "GitHub(1)"));
+        assert!(silent.iter().any(|s| s == "Wiby"));
+
+        // 2) apx == 2 launches Apinex alongside Phase 1 (overlapping, not serial).
+        let t1 = Instant::now();
+        let (out_apx2, sources_apx2, _, _) = run_search_pipeline(
+            "rustlang",
+            false,
+            2,
+            true,
+            &[p1_200ms],
+            &[apx_200ms],
+            mock_page_fetcher,
+            Duration::from_millis(800),
+            Duration::from_millis(800),
+            Duration::from_millis(250),
+        );
+        let elapsed_apx2 = t1.elapsed();
+        assert_eq!(out_apx2.len(), 2);
+        assert!(sources_apx2.iter().any(|s| s == "Apinex(1)"));
+        assert!(
+            elapsed_apx2 < Duration::from_millis(360),
+            "apx==2 must run concurrently with Phase 1 (took {:?}, serial >= 400ms)",
+            elapsed_apx2
+        );
+
+        // 3) apx == 1 triggers immediately after Phase 1 deadline when < 10 candidates.
+        let t2 = Instant::now();
+        let (out_apx1, sources_apx1, _, _) = run_search_pipeline(
+            "rustlang",
+            false,
+            1,
+            true,
+            &[fast_src, slow_src],
+            &[apx_200ms],
+            mock_page_fetcher,
+            Duration::from_millis(200),
+            Duration::from_millis(500),
+            Duration::from_millis(250),
+        );
+        assert!(t2.elapsed() < Duration::from_millis(650));
+        assert_eq!(out_apx1.len(), 2);
+        assert!(sources_apx1.iter().any(|s| s == "Apinex(1)"));
+
+        // 4) apx == 1 skips Apinex when Phase 1 already has >= 10 candidates.
+        let (out_skip, sources_skip, _, _) = run_search_pipeline(
+            "rustlang",
+            false,
+            1,
+            true,
+            &[many_src],
+            &[apx_200ms],
+            mock_page_fetcher,
+            Duration::from_millis(500),
+            Duration::from_millis(500),
+            Duration::from_millis(250),
+        );
+        assert_eq!(out_skip.len(), 12);
+        assert!(!sources_skip.iter().any(|s| s.starts_with("Apinex")));
+
+        // 5) Ring-2 deadline caps stalled seed fetch while enriching fast seed.
+        let t3 = Instant::now();
+        let (out_r2, sources_r2, _, _) = run_search_pipeline(
+            "rustlang",
+            true,
+            0,
+            false,
+            &[ring2_two_seeds],
+            &[],
+            mock_page_fetcher,
+            Duration::from_millis(300),
+            Duration::from_millis(300),
+            Duration::from_millis(250),
+        );
+        assert!(
+            t3.elapsed() < Duration::from_millis(550),
+            "Ring-2 exceeded deadline: {:?}",
+            t3.elapsed()
+        );
+        assert!(sources_r2.iter().any(|s| s == "DerinHalka(+1)"));
+        assert!(out_r2.iter().any(|c| c.url == "https://seed.example/fast" && c.page == "Fetched body text"));
+        assert!(out_r2.iter().any(|c| c.url == "https://child.example/x" && c.depth == 1));
+    }
+
+    #[test]
+    #[ignore]
+    fn mock_http_latency_benchmark() {
+        let _guard = MOCK_TIMING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn pct(sorted: &[u128], p: usize) -> u128 {
+            if sorted.is_empty() {
+                return 0;
+            }
+            let idx = ((sorted.len() - 1) * p + 50) / 100;
+            sorted[idx.min(sorted.len() - 1)]
+        }
+        fn bench<F: FnMut()>(label: &str, runs: usize, mut f: F) -> (u128, u128) {
+            let mut samples = Vec::with_capacity(runs);
+            for _ in 0..runs {
+                let t0 = Instant::now();
+                f();
+                samples.push(t0.elapsed().as_millis());
+            }
+            samples.sort_unstable();
+            let p50 = pct(&samples, 50);
+            let p95 = pct(&samples, 95);
+            println!("{:<28} p50={:>5}ms  p95={:>5}ms", label, p50, p95);
+            (p50, p95)
+        }
+
+        let delay = Duration::from_millis(120);
+        let runs = 5;
+
+        // 1. PubDev: 1 search + 5 details
+        let srv_pub = MockServer::start(move |path| {
+            if path.starts_with("/api/search") {
+                (200, "application/json", delay, r#"{"packages":[{"package":"p1"},{"package":"p2"},{"package":"p3"},{"package":"p4"},{"package":"p5"}]}"#.to_string())
+            } else {
+                (200, "application/json", delay, r#"{"latest":{"version":"1.0","pubspec":{"description":"d"}}}"#.to_string())
+            }
+        });
+        let base_pub = srv_pub.base_url();
+        let (pub_before_50, pub_before_95) = bench("pubdev BEFORE (serial)", runs, || {
+            let _ = get_text(&format!("{}/api/search?q=x", base_pub));
+            for i in 1..=5 {
+                let _ = get_text(&format!("{}/api/packages/p{}", base_pub, i));
+            }
+        });
+        let (pub_after_50, pub_after_95) = bench("pubdev AFTER (parallel)", runs, || {
+            let (mut o, mut s) = (Vec::new(), Vec::new());
+            src_pubdev_with_base("x", &base_pub, &mut o, &mut s);
+        });
+        assert!(pub_after_50 < pub_before_50 && pub_after_95 < pub_before_95);
+
+        // 2. SearXNG: 5 slow + 1 fast
+        let srv_sx = MockServer::start(move |path| {
+            if path.starts_with("/fast") {
+                (200, "application/json", delay, r#"{"results":[{"title":"T","url":"https://e.com","content":"c"}]}"#.to_string())
+            } else {
+                (200, "application/json", Duration::from_millis(300), r#"{"results":[]}"#.to_string())
+            }
+        });
+        let base_sx = srv_sx.base_url();
+        let inst_vec: Vec<String> = (1..=5).map(|i| format!("{}/s{}", base_sx, i))
+            .chain(std::iter::once(format!("{}/fast", base_sx)))
+            .collect();
+        let inst_refs: Vec<&str> = inst_vec.iter().map(|s| s.as_str()).collect();
+        let (sx_before_50, sx_before_95) = bench("searxng BEFORE (serial)", runs, || {
+            for inst in &inst_refs {
+                let url = format!("{}/search?q=x&format=json", inst);
+                if let Ok(r) = agent().get(&url).call() {
+                    if let Ok(b) = r.into_string() {
+                        if !parse_searxng(&b).is_empty() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let (sx_after_50, sx_after_95) = bench("searxng AFTER (parallel)", runs, || {
+            let (mut o, mut s) = (Vec::new(), Vec::new());
+            src_searxng_page_with_instances("x", &mut o, &mut s, 1, &inst_refs);
+        });
+        assert!(sx_after_50 < sx_before_50 && sx_after_95 < sx_before_95);
+
+        // 3. Fandom: 3 wikis
+        let srv_fan = MockServer::start(move |_| {
+            (200, "application/json", delay, r#"{"query":{"search":[{"title":"A","pageid":1,"snippet":"s"}]}}"#.to_string())
+        });
+        let base_fan = srv_fan.base_url();
+        let (fan_before_50, fan_before_95) = bench("fandom BEFORE (serial)", runs, || {
+            for w in ["starwars", "minecraft", "marvel"] {
+                let _ = get_text(&format!("{}/{}", base_fan, w));
+            }
+        });
+        let (fan_after_50, fan_after_95) = bench("fandom AFTER (parallel)", runs, || {
+            let (mut o, mut s) = (Vec::new(), Vec::new());
+            src_fandom_with("x", |w, q| format!("{}/{}?q={}", base_fan, w, q), &mut o, &mut s);
+        });
+        assert!(fan_after_50 < fan_before_50 && fan_after_95 < fan_before_95);
+
+        // 4. GitHub: repos + users
+        let srv_gh = MockServer::start(move |path| {
+            if path.starts_with("/search/repositories") {
+                (200, "application/json", delay, r#"{"items":[{"full_name":"a/b","html_url":"https://github.com/a/b","description":"d","stargazers_count":1}]}"#.to_string())
+            } else {
+                (200, "application/json", delay, r#"{"items":[{"login":"u","html_url":"https://github.com/u"}]}"#.to_string())
+            }
+        });
+        let base_gh = srv_gh.base_url();
+        let (gh_before_50, gh_before_95) = bench("github BEFORE (serial)", runs, || {
+            let _ = get_text(&format!("{}/search/repositories?q=x", base_gh));
+            let _ = get_text(&format!("{}/search/users?q=x", base_gh));
+        });
+        let (gh_after_50, gh_after_95) = bench("github AFTER (parallel)", runs, || {
+            let (mut o, mut s) = (Vec::new(), Vec::new());
+            src_github_with_base("x", &base_gh, &mut o, &mut s);
+        });
+        assert!(gh_after_50 < gh_before_50 && gh_after_95 < gh_before_95);
+
+        // 5. NuGet: uncached vs OnceLock cached
+        let port_nu = std::sync::Arc::new(OnceLock::<u16>::new());
+        let port_nu_h = std::sync::Arc::clone(&port_nu);
+        let srv_nu = MockServer::start(move |path| {
+            let port = *port_nu_h.get().unwrap();
+            if path.starts_with("/v3/index.json") {
+                (200, "application/json", delay, format!(r#"{{"resources":[{{"@type":"SearchQueryService","@id":"http://127.0.0.1:{}/query"}}]}}"#, port))
+            } else {
+                (200, "application/json", delay, r#"{"data":[{"id":"Pkg","version":"1.0","projectUrl":"https://e.com","description":"d"}]}"#.to_string())
+            }
+        });
+        let _ = port_nu.set(srv_nu.port);
+        let nu_idx = format!("{}/v3/index.json", srv_nu.base_url());
+        let (nu_before_50, nu_before_95) = bench("nuget BEFORE (uncached)", runs, || {
+            let fresh = OnceLock::new();
+            let (mut o, mut s) = (Vec::new(), Vec::new());
+            src_nuget_with_cache("x", &nu_idx, &fresh, &mut o, &mut s);
+        });
+        let shared_nu = OnceLock::new();
+        {
+            let (mut o, mut s) = (Vec::new(), Vec::new());
+            src_nuget_with_cache("warmup", &nu_idx, &shared_nu, &mut o, &mut s);
+        }
+        let (nu_after_50, nu_after_95) = bench("nuget AFTER (OnceLock)", runs, || {
+            let (mut o, mut s) = (Vec::new(), Vec::new());
+            src_nuget_with_cache("x", &nu_idx, &shared_nu, &mut o, &mut s);
+        });
+        assert!(nu_after_50 < nu_before_50 && nu_after_95 < nu_before_95);
+
+        // 6. fetch_page_inner hubs: 1 seed + 3 hubs
+        let port_hub = std::sync::Arc::new(OnceLock::<u16>::new());
+        let port_hub_h = std::sync::Arc::clone(&port_hub);
+        let srv_hub = MockServer::start(move |path| {
+            let port = *port_hub_h.get().unwrap();
+            let pad = " ".repeat(220);
+            if path == "/seed" {
+                (200, "text/html", delay, format!("<html><head><title>S</title></head><body><a href=\"http://127.0.0.1:{0}/h1\">Hub 1</a><a href=\"http://127.0.0.1:{0}/h2\">Hub 2</a><a href=\"http://127.0.0.1:{0}/h3\">Hub 3</a>{1}</body></html>", port, pad))
+            } else {
+                (200, "text/html", delay, format!("<html><head><title>H</title></head><body><a href=\"https://ext.example/{0}\">Ext Link</a>{1}</body></html>", path.trim_start_matches('/'), pad))
+            }
+        });
+        let _ = port_hub.set(srv_hub.port);
+        let seed_url = format!("http://localhost:{}/seed", srv_hub.port);
+        let (hub_before_50, hub_before_95) = bench("fetch_page BEFORE (serial)", runs, || {
+            let _ = fetch_page_inner_with_hubs(&seed_url, false, &["127.0.0.1"]);
+            for h in ["h1", "h2", "h3"] {
+                let _ = fetch_page_inner_with_hubs(&format!("http://127.0.0.1:{}/{}", srv_hub.port, h), false, &["127.0.0.1"]);
+            }
+        });
+        let (hub_after_50, hub_after_95) = bench("fetch_page AFTER (parallel)", runs, || {
+            let _ = fetch_page_inner_with_hubs(&seed_url, true, &["127.0.0.1"]);
+        });
+        assert!(hub_after_50 < hub_before_50 && hub_after_95 < hub_before_95);
+
+        // 7. live_search pipeline: unbounded join vs bounded stage deadlines with slow source
+        fn p1_fast(_q: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
+            std::thread::sleep(Duration::from_millis(80));
+            out.push(Candidate { title: "rust fast".into(), url: "https://e.com/1".into(), snippet: "rust".into(), source: "github".into(), depth: 0, page: String::new() });
+            sources.push("GitHub(1)".into());
+        }
+        fn p1_stall(_q: &str, _out: &mut Vec<Candidate>, _sources: &mut Vec<String>) {
+            std::thread::sleep(Duration::from_millis(900));
+        }
+        fn noop_page(_u: &str) -> Option<PageData> { None }
+        let (ls_before_50, ls_before_95) = bench("live_search BEFORE (unbounded)", runs, || {
+            let h1 = std::thread::spawn(|| { let (mut o, mut s) = (Vec::new(), Vec::new()); p1_fast("rust", &mut o, &mut s); });
+            let h2 = std::thread::spawn(|| { let (mut o, mut s) = (Vec::new(), Vec::new()); p1_stall("rust", &mut o, &mut s); });
+            let _ = h1.join();
+            let _ = h2.join();
+        });
+        let (ls_after_50, ls_after_95) = bench("live_search AFTER (deadline)", runs, || {
+            let _ = run_search_pipeline(
+                "rust",
+                false,
+                0,
+                false,
+                &[p1_fast, p1_stall],
+                &[],
+                noop_page,
+                Duration::from_millis(200),
+                Duration::from_millis(200),
+                Duration::from_millis(200),
+            );
+        });
+        assert!(ls_after_50 < ls_before_50 && ls_after_95 < ls_before_95);
     }
 }
 
