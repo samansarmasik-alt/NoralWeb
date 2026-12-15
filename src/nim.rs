@@ -5,40 +5,118 @@
 //! koda gömülmez, sadece api.nvidia.com'a gönderilir).
 
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static NIM_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn nim_agent() -> &'static ureq::Agent {
+    NIM_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(90))
+            .build()
+    })
+}
 
 pub const NIM_BASE: &str = "https://integrate.api.nvidia.com/v1";
 pub const DEFAULT_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b";
+#[allow(dead_code)] // Desktop (src/main.rs) tarafından kullanılır.
 pub const MAX_STEPS: usize = 8;
 
-/// Platform veri dizini: Windows'ta %APPDATA%/NoralWeb, Linux'ta $HOME/.config/NoralWeb.
-pub fn appdata_dir() -> std::path::PathBuf {
-    #[cfg(target_os = "windows")]
+const DEBUG_LOG_ENV: &str = "NORAL_NIM_DEBUG";
+static DEBUG_LOG_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Dizini sahip-özel izinlerle oluşturur (Unix'te 0o700); symlink takip etmez.
+pub fn ensure_secure_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
     {
-        std::env::var("APPDATA")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir())
-            .join("NoralWeb")
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+        if let Some(parent) = dir.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let meta = std::fs::symlink_metadata(dir)?;
+                if !meta.file_type().is_dir() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "target appdata path is not a real directory",
+                    ));
+                }
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            }
+            Err(e) => Err(e),
+        }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(unix))]
     {
-        // Linux'ta APPDATA yoktur; XDG karşılığı $HOME/.config/NoralWeb (yoksa oluşturmayı dene, hata yut).
-        let taban = std::env::var("HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir());
-        let dizin = taban.join(".config").join("NoralWeb");
-        let _ = std::fs::create_dir_all(&dizin);
-        dizin
+        std::fs::create_dir_all(dir)
     }
 }
 
-pub fn nim_key_path() -> std::path::PathBuf {
-    appdata_dir().join("nim-key.txt")
+/// Platform veri dizini: Windows'ta %APPDATA%/NoralWeb, Linux'ta $HOME/.config/NoralWeb.
+/// Ortam değişkeni yoksa paylaşılan geçici dizine düşmez (None döner).
+pub fn appdata_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let taban = std::env::var("APPDATA")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)?;
+        Some(taban.join("NoralWeb"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // Linux/macOS'ta APPDATA yoktur; XDG karşılığı $HOME/.config/NoralWeb.
+        let taban = std::env::var("HOME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)?;
+        let dizin = taban.join(".config").join("NoralWeb");
+        let _ = ensure_secure_dir(&dizin);
+        Some(dizin)
+    }
+}
+
+pub fn nim_key_path() -> Option<std::path::PathBuf> {
+    appdata_dir().map(|d| d.join("nim-key.txt"))
+}
+
+/// API anahtarını sahip-özel izinlerle yazar (Unix'te üst dizin 0700, dosya 0600).
+#[allow(dead_code)]
+pub fn write_key_file(path: &std::path::Path, key: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            ensure_secure_dir(parent)?;
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(key.as_bytes())
 }
 
 /// Anahtarı dış depodan okur.
 pub fn nim_key() -> Option<String> {
-    let k = std::fs::read_to_string(nim_key_path()).ok()?.trim().to_string();
+    let k = std::fs::read_to_string(nim_key_path()?).ok()?.trim().to_string();
     if k.is_empty() {
         None
     } else {
@@ -194,17 +272,16 @@ pub fn chat(
         "max_tokens": 2048,
         "temperature": 0.3,
     });
+    let has_tools = tools.as_array().map(|a| !a.is_empty()).unwrap_or(false);
     // Boş tools + tool_choice bazı uçlarda 400 verir; sadece doluyken ekle.
-    if tools.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+    if has_tools {
         body["tools"] = tools.clone();
         body["tool_choice"] = serde_json::json!("auto");
     }
     let mut attempt = 0u32;
     loop {
         attempt += 1;
-        let resp = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(90))
-            .build()
+        let resp = nim_agent()
             .post(&format!("{}/chat/completions", NIM_BASE))
             .set("Authorization", &format!("Bearer {}", key))
             .set("Content-Type", "application/json")
@@ -222,20 +299,13 @@ pub fn chat(
                 continue;
             }
             Err(ureq::Error::Status(code, r)) => {
-                // Gerçek sebep gövdede yazar — mesaja ve dosyaya dök.
                 let detail = r.into_string().unwrap_or_default();
-                let dbg = serde_json::json!({
-                    "request": body,
-                    "status": code,
-                    "response": detail,
-                });
-                if let Ok(txt) = serde_json::to_string(&dbg) {
-                    let _ = std::fs::write(std::env::temp_dir().join("noral-nim-hata.json"), txt);
-                }
-                return Err(format!(
-                    "nim {}: {}",
+                return Err(handle_status_error(
                     code,
-                    detail.chars().take(500).collect::<String>()
+                    &detail,
+                    model,
+                    messages.len(),
+                    has_tools,
                 ));
             }
             // Taşıma hatası (zaman aşımı vb.) → 2 kez daha dene.
@@ -246,6 +316,111 @@ pub fn chat(
             Err(e) => return Err(format!("nim http: {}", e)),
         }
     }
+}
+
+fn format_status_error(code: u16, detail: &str) -> String {
+    format!(
+        "nim {}: {}",
+        code,
+        detail.chars().take(500).collect::<String>()
+    )
+}
+
+fn debug_logging_enabled() -> bool {
+    std::env::var(DEBUG_LOG_ENV)
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+        .unwrap_or(false)
+}
+
+/// Yeni bir dosyayı atomik olarak (`create_new`) ve Unix'te `0o600` izinle yazar.
+/// `O_CREAT | O_EXCL` nedeniyle hedef yoldaki symlink'leri takip etmez.
+fn write_private_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.write_all(content)
+}
+
+/// İsteğe bağlı (opt-in) hata günlüğü: `messages` içeriğini HARİÇ tutar ve yalnızca
+/// kullanıcıya özel dizine benzersiz adla yazar.
+fn write_debug_error_log_to(
+    dir: &Path,
+    code: u16,
+    detail: &str,
+    model: &str,
+    message_count: usize,
+    has_tools: bool,
+) -> std::io::Result<PathBuf> {
+    ensure_secure_dir(dir)?;
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.file_type().is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "debug directory is not a real directory",
+        ));
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = DEBUG_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!(
+        "nim-error-{}-{}-{}.json",
+        std::process::id(),
+        nanos,
+        seq
+    ));
+    let dbg = serde_json::json!({
+        "model": model,
+        "message_count": message_count,
+        "has_tools": has_tools,
+        "status": code,
+        "response": detail,
+    });
+    let txt = serde_json::to_vec(&dbg).map_err(|e| std::io::Error::other(e.to_string()))?;
+    write_private_file(&path, &txt)?;
+    Ok(path)
+}
+
+fn handle_status_error_with_opt_in(
+    code: u16,
+    detail: &str,
+    model: &str,
+    message_count: usize,
+    has_tools: bool,
+    debug_dir: Option<&Path>,
+) -> String {
+    if let Some(dir) = debug_dir {
+        let _ = write_debug_error_log_to(dir, code, detail, model, message_count, has_tools);
+    }
+    format_status_error(code, detail)
+}
+
+fn handle_status_error(
+    code: u16,
+    detail: &str,
+    model: &str,
+    message_count: usize,
+    has_tools: bool,
+) -> String {
+    let dir = if debug_logging_enabled() {
+        appdata_dir()
+    } else {
+        None
+    };
+    handle_status_error_with_opt_in(
+        code,
+        detail,
+        model,
+        message_count,
+        has_tools,
+        dir.as_deref(),
+    )
 }
 
 /// Yanıt ayrıştırma (test edilebilir).
@@ -331,5 +506,129 @@ mod tests {
     fn hata_yaniti() {
         let txt = r#"{"error":{"message":"kota bitti"}}"#;
         assert!(parse_reply(txt).is_err());
+    }
+
+    #[test]
+    fn durum_hatasi_temp_dosya_olusturmaz_ve_kirpar() {
+        let legacy_path = std::env::temp_dir().join("noral-nim-hata.json");
+        let _ = std::fs::remove_file(&legacy_path);
+
+        let long_detail = "ç".repeat(600);
+        let msg = handle_status_error_with_opt_in(
+            400,
+            &long_detail,
+            DEFAULT_MODEL,
+            3,
+            true,
+            None,
+        );
+
+        assert!(msg.starts_with("nim 400: "));
+        assert_eq!(msg.chars().count(), "nim 400: ".chars().count() + 500);
+        assert!(
+            !legacy_path.exists(),
+            "noral-nim-hata.json must not be created in temp_dir"
+        );
+    }
+
+    #[test]
+    fn opt_in_hata_gunlugu_mesaj_icermez_ve_guvenli_yazar() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let test_dir = std::env::temp_dir().join(format!(
+            "noral-nim-test-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        let _ = std::fs::remove_dir_all(&test_dir);
+
+        let log_path = write_debug_error_log_to(
+            &test_dir,
+            403,
+            "forbidden detail",
+            DEFAULT_MODEL,
+            4,
+            false,
+        )
+        .expect("opt-in debug log should succeed");
+
+        assert!(log_path.starts_with(&test_dir));
+        let raw = std::fs::read_to_string(&log_path).expect("read log file");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
+        assert_eq!(v["status"], 403);
+        assert_eq!(v["response"], "forbidden detail");
+        assert_eq!(v["model"], DEFAULT_MODEL);
+        assert_eq!(v["message_count"], 4);
+        assert_eq!(v["has_tools"], false);
+        assert!(v.get("messages").is_none());
+        assert!(v.get("request").is_none());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = std::fs::symlink_metadata(&test_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+
+            let file_mode = std::fs::symlink_metadata(&log_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(file_mode, 0o600);
+        }
+
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ozel_dosya_ve_dizin_symlink_reddeder() {
+        use std::os::unix::fs::symlink;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "noral-nim-symlink-test-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        // 1) Dosya yolunda symlink reddedilmeli
+        let target_file = base.join("victim.txt");
+        std::fs::write(&target_file, b"original").unwrap();
+        let link_file = base.join("link.json");
+        symlink(&target_file, &link_file).unwrap();
+
+        let file_res = write_private_file(&link_file, b"overwritten");
+        assert!(file_res.is_err(), "write_private_file must reject symlinks");
+        assert_eq!(std::fs::read(&target_file).unwrap(), b"original");
+
+        // 2) Dizin yolunda symlink reddedilmeli
+        let real_dir = base.join("real_dir");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let link_dir = base.join("link_dir");
+        symlink(&real_dir, &link_dir).unwrap();
+
+        let dir_res = write_debug_error_log_to(&link_dir, 500, "err", DEFAULT_MODEL, 1, false);
+        assert!(
+            dir_res.is_err(),
+            "write_debug_error_log_to must reject symlinked directories"
+        );
+        assert!(
+            std::fs::read_dir(&real_dir).unwrap().next().is_none(),
+            "nothing should be written through a symlinked directory"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
