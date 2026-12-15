@@ -233,12 +233,14 @@ impl ureq::Resolver for PublicResolver {
     }
 }
 
-fn agent_fast() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(5))
-        .redirects(0)
-        .resolver(PublicResolver)
-        .build()
+fn agent_fast() -> &'static ureq::Agent {
+    AGENT_FAST.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(5))
+            .redirects(0)
+            .resolver(PublicResolver)
+            .build()
+    })
 }
 
 /// Uzun kuyruk: ilk atışta 6sn'yi aşan yavaş uçlar (Marginalia + OpenLib) için.

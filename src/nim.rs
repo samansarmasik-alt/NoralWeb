@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static NIM_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -57,24 +58,32 @@ fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Dizini sahip-özel izinlerle oluşturur (Unix'te 0700) ve mevcut izinleri sıkılaştırır.
+pub fn ensure_secure_dir(dir: &Path) -> std::io::Result<()> {
+    ensure_private_dir(dir)
+}
+
 /// Platform veri dizini: Windows'ta %APPDATA%/NoralWeb, Linux'ta $HOME/.config/NoralWeb.
-pub fn appdata_dir() -> PathBuf {
+/// Ortam değişkeni yoksa paylaşılan geçici dizine düşmez (None döner).
+pub fn appdata_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        std::env::var("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir())
-            .join("NoralWeb")
+        let taban = std::env::var("APPDATA")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)?;
+        Some(taban.join("NoralWeb"))
     }
     #[cfg(not(target_os = "windows"))]
     {
-        // Linux'ta APPDATA yoktur; XDG karşılığı $HOME/.config/NoralWeb (0o700 ile oluşturmayı dene).
+        // Linux/macOS'ta APPDATA yoktur; XDG karşılığı $HOME/.config/NoralWeb (0o700 ile oluşturmayı dene).
         let taban = std::env::var("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir());
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)?;
         let dizin = taban.join(".config").join("NoralWeb");
-        let _ = ensure_private_dir(&dizin);
-        dizin
+        let _ = ensure_secure_dir(&dizin);
+        Some(dizin)
     }
 }
 
@@ -404,7 +413,7 @@ fn handle_status_error(
     has_tools: bool,
 ) -> String {
     let dir = if debug_logging_enabled() {
-        Some(appdata_dir())
+        appdata_dir()
     } else {
         None
     };
