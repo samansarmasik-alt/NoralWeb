@@ -412,7 +412,7 @@ fn ajan(message: &str, mode: &str) {
     let mut adim = 0usize;
     for _step in 0..6 {
         let (sh, ss) = spin("model düşünüyor…");
-        let sonuc = nim::chat(&key, nim::DEFAULT_MODEL, &messages, &tools);
+        let sonuc = nim::chat(&key, nim::DEFAULT_MODEL, &messages, &tools, None);
         ss.store(true, Ordering::Relaxed);
         let _ = sh.join();
         let reply = match sonuc {
@@ -446,7 +446,10 @@ fn ajan(message: &str, mode: &str) {
             tool_call_id: None,
         });
         for tc in &reply.tool_calls {
-            let out = match tc.name.as_str() {
+            let out = if let Some(err) = &tc.parse_error {
+                serde_json::json!({"error": format!("geçersiz araç argümanı: {}", err)}).to_string()
+            } else {
+                match tc.name.as_str() {
                 "web_search" => {
                     let q = tc.args.get("query").and_then(|x| x.as_str()).unwrap_or("");
                     let qn = q.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
@@ -499,6 +502,7 @@ fn ajan(message: &str, mode: &str) {
                     }
                 }
                 _ => serde_json::json!({"note": "CLI'de sekme/harvest yok; URL'leri yanıtta listele."}).to_string(),
+                }
             };
             messages.push(nim::Msg {
                 role: "tool".into(),

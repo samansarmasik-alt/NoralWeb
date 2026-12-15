@@ -5,7 +5,7 @@
 //! koda gömülmez, sadece api.nvidia.com'a gönderilir).
 
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const NIM_BASE: &str = "https://integrate.api.nvidia.com/v1";
 pub const DEFAULT_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b";
@@ -62,6 +62,10 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub args: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_args: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_error: Option<String>,
 }
 
 /// Giden format: OpenAI şeması (type + function + arguments STRING).
@@ -86,7 +90,10 @@ impl ToolCall {
             kind: "function".into(),
             function: OutFunc {
                 name: self.name.clone(),
-                arguments: serde_json::to_string(&self.args).unwrap_or("{}".into()),
+                arguments: self
+                    .raw_args
+                    .clone()
+                    .unwrap_or_else(|| serde_json::to_string(&self.args).unwrap_or_else(|_| "{}".into())),
             },
         }
     }
@@ -181,12 +188,50 @@ pub fn tools_schema(harvest: bool) -> serde_json::Value {
     serde_json::Value::Array(tools)
 }
 
+fn sanitize_error_summary(detail: &str) -> String {
+    let raw = serde_json::from_str::<serde_json::Value>(detail)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("message").and_then(|m| m.as_str()).or_else(|| e.as_str()))
+                .or_else(|| v.get("detail").and_then(|d| d.as_str()))
+                .or_else(|| v.get("message").and_then(|m| m.as_str()))
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| detail.to_string());
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let summary: String = cleaned.chars().take(200).collect();
+    if summary.is_empty() {
+        "istek başarısız".to_string()
+    } else {
+        summary
+    }
+}
+
 /// Tek chat turu (araç çağrısı dönebilir).
 pub fn chat(
     key: &str,
     model: &str,
     messages: &[Msg],
     tools: &serde_json::Value,
+    deadline: Option<Instant>,
+) -> Result<NimReply, String> {
+    chat_with_base(NIM_BASE, key, model, messages, tools, deadline)
+}
+
+fn chat_with_base(
+    base_url: &str,
+    key: &str,
+    model: &str,
+    messages: &[Msg],
+    tools: &serde_json::Value,
+    deadline: Option<Instant>,
 ) -> Result<NimReply, String> {
     let mut body = serde_json::json!({
         "model": model,
@@ -199,13 +244,24 @@ pub fn chat(
         body["tools"] = tools.clone();
         body["tool_choice"] = serde_json::json!("auto");
     }
+    let default_timeout = Duration::from_secs(90);
     let mut attempt = 0u32;
     loop {
+        let req_timeout = match deadline {
+            Some(dl) => {
+                let rem = dl.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    return Err("nim zaman aşımı: süre bütçesi doldu".to_string());
+                }
+                rem.min(default_timeout)
+            }
+            None => default_timeout,
+        };
         attempt += 1;
         let resp = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(90))
+            .timeout(req_timeout)
             .build()
-            .post(&format!("{}/chat/completions", NIM_BASE))
+            .post(&format!("{}/chat/completions", base_url))
             .set("Authorization", &format!("Bearer {}", key))
             .set("Content-Type", "application/json")
             .send_string(&body.to_string());
@@ -215,32 +271,36 @@ pub fn chat(
                 return parse_reply(&txt);
             }
             // Aşırı yük / kota / geçici arıza → bekleyip tekrar dene (6 deneme).
-            Err(ureq::Error::Status(_code @ (429 | 500 | 502 | 503 | 504), r)) if attempt <= 6 => {
+            Err(ureq::Error::Status(code @ (429 | 500 | 502 | 503 | 504), r)) if attempt <= 6 => {
                 let _ = r.into_string();
-                let wait = 2u64.pow(attempt).min(20);
-                std::thread::sleep(Duration::from_secs(wait));
+                let wait = Duration::from_secs(2u64.pow(attempt).min(20));
+                if let Some(dl) = deadline {
+                    let rem = dl.saturating_duration_since(Instant::now());
+                    if rem.is_zero() || wait >= rem {
+                        return Err(format!("nim {}: süre bütçesi doldu", code));
+                    }
+                    std::thread::sleep(wait.min(rem));
+                } else {
+                    std::thread::sleep(wait);
+                }
                 continue;
             }
             Err(ureq::Error::Status(code, r)) => {
-                // Gerçek sebep gövdede yazar — mesaja ve dosyaya dök.
                 let detail = r.into_string().unwrap_or_default();
-                let dbg = serde_json::json!({
-                    "request": body,
-                    "status": code,
-                    "response": detail,
-                });
-                if let Ok(txt) = serde_json::to_string(&dbg) {
-                    let _ = std::fs::write(std::env::temp_dir().join("noral-nim-hata.json"), txt);
-                }
-                return Err(format!(
-                    "nim {}: {}",
-                    code,
-                    detail.chars().take(500).collect::<String>()
-                ));
+                return Err(format!("nim {}: {}", code, sanitize_error_summary(&detail)));
             }
             // Taşıma hatası (zaman aşımı vb.) → 2 kez daha dene.
-            Err(_e) if attempt <= 2 => {
-                std::thread::sleep(Duration::from_secs(3));
+            Err(e) if attempt <= 2 => {
+                let wait = Duration::from_secs(3);
+                if let Some(dl) = deadline {
+                    let rem = dl.saturating_duration_since(Instant::now());
+                    if rem.is_zero() || wait >= rem {
+                        return Err(format!("nim http: {}", e));
+                    }
+                    std::thread::sleep(wait.min(rem));
+                } else {
+                    std::thread::sleep(wait);
+                }
                 continue;
             }
             Err(e) => return Err(format!("nim http: {}", e)),
@@ -275,15 +335,38 @@ pub fn parse_reply(txt: &str) -> Result<NimReply, String> {
                 .and_then(|x| x.as_str())
                 .unwrap_or("")
                 .to_string();
-            let args_s = f
-                .and_then(|x| x.get("arguments"))
-                .and_then(|x| x.as_str())
-                .unwrap_or("{}");
-            let args: serde_json::Value = serde_json::from_str(args_s).unwrap_or(serde_json::json!({}));
             if name.is_empty() {
                 continue;
             }
-            calls.push(ToolCall { id, name, args });
+            let (args, raw_args, parse_error) = match f.and_then(|x| x.get("arguments")) {
+                None => (serde_json::json!({}), None, None),
+                Some(serde_json::Value::String(s)) => match serde_json::from_str::<serde_json::Value>(s) {
+                    Ok(val) if val.is_object() => (val, Some(s.clone()), None),
+                    Ok(val) => (
+                        serde_json::Value::Null,
+                        Some(s.clone()),
+                        Some(format!("arguments must be a JSON object, got {}", val)),
+                    ),
+                    Err(e) => (
+                        serde_json::Value::Null,
+                        Some(s.clone()),
+                        Some(format!("invalid JSON in tool arguments: {}", e)),
+                    ),
+                },
+                Some(val) if val.is_object() => (val.clone(), None, None),
+                Some(other) => (
+                    serde_json::Value::Null,
+                    Some(other.to_string()),
+                    Some("arguments must be a JSON object string".to_string()),
+                ),
+            };
+            calls.push(ToolCall {
+                id,
+                name,
+                args,
+                raw_args,
+                parse_error,
+            });
         }
     }
     Ok(NimReply {
@@ -331,5 +414,124 @@ mod tests {
     fn hata_yaniti() {
         let txt = r#"{"error":{"message":"kota bitti"}}"#;
         assert!(parse_reply(txt).is_err());
+    }
+
+    #[test]
+    fn bozuk_arac_argumani_hatayi_korur() {
+        let txt = r#"{"id":"x","choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c_bad","type":"function","function":{"name":"web_search","arguments":"{\"query\": \"unterminated"}}]}}]}"#;
+        let r = parse_reply(txt).unwrap();
+        assert_eq!(r.tool_calls.len(), 1);
+        let tc = &r.tool_calls[0];
+        assert_eq!(tc.id, "c_bad");
+        assert_eq!(tc.name, "web_search");
+        assert!(tc.parse_error.is_some());
+        assert_ne!(tc.args, serde_json::json!({}));
+        assert_eq!(tc.args, serde_json::Value::Null);
+    }
+
+    #[test]
+    fn nesne_olmayan_arac_argumani_hata_verir() {
+        let txt = r#"{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c_arr","type":"function","function":{"name":"web_search","arguments":"[1,2,3]"}}]}}]}"#;
+        let r = parse_reply(txt).unwrap();
+        assert_eq!(r.tool_calls.len(), 1);
+        assert!(r.tool_calls[0].parse_error.is_some());
+        assert_eq!(r.tool_calls[0].args, serde_json::Value::Null);
+    }
+
+    #[test]
+    fn chat_deadline_dolunca_tekrar_denemeyi_durdurur() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                if let Ok(mut s) = stream {
+                    hits_bg.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 2048];
+                    let _ = s.read(&mut buf);
+                    let resp = "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 14\r\nConnection: close\r\n\r\nrate limited!!";
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let msg = vec![Msg {
+            role: "user".into(),
+            content: "merhaba".into(),
+            tool_calls: None,
+            tool_call_id: None,
+        }];
+        let t0 = Instant::now();
+        let deadline = t0 + Duration::from_millis(350);
+        let res = chat_with_base(
+            &format!("http://{}", addr),
+            "test-key",
+            DEFAULT_MODEL,
+            &msg,
+            &serde_json::json!([]),
+            Some(deadline),
+        );
+        let elapsed = t0.elapsed();
+        assert!(res.is_err());
+        assert!(elapsed < Duration::from_secs(2), "elapsed was {:?}", elapsed);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Unblock listener thread cleanly if still waiting.
+        let _ = std::net::TcpStream::connect(addr);
+        let _ = std::net::TcpStream::connect(addr);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn chat_http_hatasinda_temp_dosya_olusturmaz() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let dbg_path = std::env::temp_dir().join("noral-nim-hata.json");
+        let _ = std::fs::remove_file(&dbg_path);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let body = r#"{"error":{"message":"invalid role sequence"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let msg = vec![Msg {
+            role: "user".into(),
+            content: "gizli kullanici promptu".into(),
+            tool_calls: None,
+            tool_call_id: None,
+        }];
+        let err = chat_with_base(
+            &format!("http://{}", addr),
+            "secret-key",
+            DEFAULT_MODEL,
+            &msg,
+            &serde_json::json!([]),
+            Some(Instant::now() + Duration::from_secs(5)),
+        )
+        .unwrap_err();
+        let _ = handle.join();
+
+        assert!(err.contains("nim 400"));
+        assert!(err.contains("invalid role sequence"));
+        assert!(!err.contains("gizli kullanici promptu"));
+        assert!(!dbg_path.exists(), "noral-nim-hata.json must never be created");
     }
 }
