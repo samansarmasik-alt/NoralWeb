@@ -130,25 +130,39 @@ fn get_text(url: &str) -> Option<String> {
 /// Drop olunca yuva bırakılır (RAII).
 static ACTIVE_REQ: AtomicUsize = AtomicUsize::new(0);
 static REQ_SEQ: AtomicUsize = AtomicUsize::new(0);
-struct Slot;
-impl Drop for Slot {
+struct Slot<'a>(&'a AtomicUsize);
+impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        ACTIVE_REQ.fetch_sub(1, Ordering::SeqCst);
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
-fn throttle() -> Slot {
+fn acquire_slot<'a>(
+    counter: &'a AtomicUsize,
+    limit: usize,
+    max_spins: usize,
+    sleep: Duration,
+) -> Option<Slot<'a>> {
+    let mut spins = 0;
+    loop {
+        if counter
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < limit).then_some(n + 1)
+            })
+            .is_ok()
+        {
+            return Some(Slot(counter));
+        }
+        if spins >= max_spins {
+            return None;
+        }
+        std::thread::sleep(sleep);
+        spins += 1;
+    }
+}
+fn throttle() -> Option<Slot<'static>> {
     let seq = REQ_SEQ.fetch_add(1, Ordering::Relaxed);
     std::thread::sleep(Duration::from_millis((seq % 7) as u64 * 25));
-    let mut spins = 0;
-    while ACTIVE_REQ.fetch_add(1, Ordering::SeqCst) >= 10 {
-        ACTIVE_REQ.fetch_sub(1, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(50));
-        spins += 1;
-        if spins > 200 {
-            break;
-        }
-    }
-    Slot
+    acquire_slot(&ACTIVE_REQ, 10, 200, Duration::from_millis(50))
 }
 
 /// Çerez kavanozu: duvarlı uçlar (Yahoo YBV/sB, Qwant datadome, DDG kl/df)
@@ -8611,6 +8625,126 @@ mod tests {
         let mut s = Vec::new();
         src_odysee("rust", &mut o, &mut s);
         assert!(!o.is_empty(), "Odysee sonuç dönmedi");
+    }
+
+    #[test]
+    fn throttle_slot_acquisition_and_release() {
+        let counter = AtomicUsize::new(0);
+        let s1 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+        assert!(s1.is_some());
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+
+        let s2 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+        assert!(s2.is_some());
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+
+        drop(s1);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+
+        let s3 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+        assert!(s3.is_some());
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+
+        drop(s2);
+        drop(s3);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn throttle_timeout_does_not_underflow() {
+        let counter = AtomicUsize::new(0);
+        let s1 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+        let s2 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+        assert!(s1.is_some() && s2.is_some());
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+
+        for _ in 0..5 {
+            let timed_out = acquire_slot(&counter, 2, 3, Duration::from_millis(1));
+            assert!(timed_out.is_none());
+            drop(timed_out);
+            assert_eq!(counter.load(Ordering::SeqCst), 2);
+        }
+
+        drop(s1);
+        drop(s2);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn throttle_concurrent_contention() {
+        use std::sync::{Arc, Barrier};
+
+        let limit = 4;
+        let threads = 24;
+        let counter = Arc::new(AtomicUsize::new(0));
+        let max_observed = Arc::new(AtomicUsize::new(0));
+        let acquired_count = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(threads));
+
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let counter = Arc::clone(&counter);
+                let max_observed = Arc::clone(&max_observed);
+                let acquired_count = Arc::clone(&acquired_count);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let slot = acquire_slot(&counter, limit, 200, Duration::from_millis(1));
+                    if let Some(_slot) = slot {
+                        acquired_count.fetch_add(1, Ordering::SeqCst);
+                        let active = counter.load(Ordering::SeqCst);
+                        assert!(active <= limit, "active requests {} exceeded limit {}", active, limit);
+                        max_observed.fetch_max(active, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                })
+            })
+            .collect();
+
+        for h in handles {
+            h.join().expect("worker thread panicked");
+        }
+
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+        assert!(max_observed.load(Ordering::SeqCst) <= limit);
+        assert!(acquired_count.load(Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn throttle_post_timeout_recovery() {
+        let counter = AtomicUsize::new(0);
+        let s1 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+        let s2 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+        assert!(s1.is_some() && s2.is_some());
+
+        // Saturate and force a timeout; dropping None must not corrupt the counter.
+        let timed_out = acquire_slot(&counter, 2, 2, Duration::from_millis(1));
+        assert!(timed_out.is_none());
+        drop(timed_out);
+
+        // Release held slots and verify immediate recovery with max_spins = 0.
+        drop(s1);
+        drop(s2);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+
+        let recovered = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+        assert!(recovered.is_some());
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        drop(recovered);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn throttle_slot_releases_on_panic_unwind() {
+        let counter = AtomicUsize::new(0);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _slot = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+            assert!(_slot.is_some());
+            assert_eq!(counter.load(Ordering::SeqCst), 1);
+            panic!("simulated failure inside with_retry");
+        }));
+        assert!(result.is_err());
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
     }
 
     #[test]
