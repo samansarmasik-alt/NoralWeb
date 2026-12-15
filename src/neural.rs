@@ -106,26 +106,24 @@ pub fn forward(net: &NetSpec, x: [f32; N_IN]) -> Trace {
 /// Ara değerlerle ileri-besleme: (h1, h2, o_sig).
 fn forward_full(net: &NetSpec, x: [f32; N_IN]) -> ([f32; H1], [f32; H2], f32) {
     let mut h1 = net.b1;
-    for i in 0..N_IN {
-        let xi = x[i];
-        let row = &net.w1[i * H1..(i + 1) * H1];
-        for h in 0..H1 {
-            h1[h] += row[h] * xi;
+    for (i, &xi) in x.iter().enumerate() {
+        let row = i * H1;
+        for (h, h1h) in h1.iter_mut().enumerate() {
+            *h1h += net.w1[row + h] * xi;
         }
     }
-    for h in 0..H1 {
-        h1[h] = tanh(h1[h]);
+    for v in &mut h1 {
+        *v = tanh(*v);
     }
     let mut h2 = net.b2;
-    for k in 0..H1 {
-        let hk = h1[k];
-        let row = &net.w2[k * H2..(k + 1) * H2];
-        for h in 0..H2 {
-            h2[h] += row[h] * hk;
+    for (k, &h1k) in h1.iter().enumerate() {
+        let row = k * H2;
+        for (h, h2h) in h2.iter_mut().enumerate() {
+            *h2h += net.w2[row + h] * h1k;
         }
     }
-    for h in 0..H2 {
-        h2[h] = tanh(h2[h]);
+    for v in &mut h2 {
+        *v = tanh(*v);
     }
     let mut o = net.b3;
     for h in 0..H2 {
@@ -406,6 +404,7 @@ pub const BASE_LR: f32 = 0.05;
 
 /// Tıklamayla online öğrenme: tıklanan > üstte atlananlar.
 /// Ham veri kullanılır (eşitleme yok — gerçek kullanıcı tercihi kutsaldır).
+#[allow(dead_code)] // Desktop (src/main.rs) tarafından kullanılır.
 pub fn learn_click(net: &mut NetSpec, clicked: [f32; N_IN], skipped: &[[f32; N_IN]]) {
     let pairs: Vec<([f32; N_IN], [f32; N_IN])> =
         skipped.iter().take(3).map(|s| (clicked, *s)).collect();
@@ -414,6 +413,7 @@ pub fn learn_click(net: &mut NetSpec, clicked: [f32; N_IN], skipped: &[[f32; N_I
     }
 }
 
+#[allow(dead_code)] // Desktop (src/main.rs) tarafından kullanılır.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub version: u32,
@@ -437,7 +437,11 @@ pub struct TrainState {
 
 /// Kullanıcı veri dizinindeki model dosyası.
 pub fn model_path() -> std::path::PathBuf {
-    crate::nim::appdata_dir().join("noral-model.json")
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("noral-model.json")
 }
 
 /// Eski sürümlerde exe'nin yanına kaydedilen model dosyası.
@@ -611,7 +615,8 @@ pub struct Probe {
 
 /// Deterministik self-test.
 pub fn self_test(n: &NetSpec) -> Vec<Probe> {
-    let cases: [(&str, [f32; N_IN], &str, Box<dyn Fn(f32) -> bool>); 7] = [
+    type ProbeCase<'a> = (&'a str, [f32; N_IN], &'a str, Box<dyn Fn(f32) -> bool>);
+    let cases: [ProbeCase<'_>; 7] = [
         (
             "tam eşleşme + otoriter",
             [0.95, 0.90, 1.00, 1.00, 0.80, 0.90, 0.85, 1.00, 1.00, 1.00, 1.00, 0.80],

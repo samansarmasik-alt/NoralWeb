@@ -23,19 +23,22 @@ fn nim_agent() -> &'static ureq::Agent {
 
 pub const NIM_BASE: &str = "https://integrate.api.nvidia.com/v1";
 pub const DEFAULT_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b";
+#[allow(dead_code)] // Desktop (src/main.rs) tarafından kullanılır.
 pub const MAX_STEPS: usize = 8;
 
 const DEBUG_LOG_ENV: &str = "NORAL_NIM_DEBUG";
 static DEBUG_LOG_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Dizini güvenli (Unix'te 0o700) izinlerle oluşturur; symlink takip etmez.
-fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+/// Dizini sahip-özel izinlerle oluşturur (Unix'te 0o700); symlink takip etmez.
+pub fn ensure_secure_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
         if let Some(parent) = dir.parent() {
-            std::fs::create_dir_all(parent)?;
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
         }
         match std::fs::DirBuilder::new().mode(0o700).create(dir) {
             Ok(()) => Ok(()),
@@ -358,7 +361,7 @@ fn write_debug_error_log_to(
     message_count: usize,
     has_tools: bool,
 ) -> std::io::Result<PathBuf> {
-    ensure_private_dir(dir)?;
+    ensure_secure_dir(dir)?;
     let meta = std::fs::symlink_metadata(dir)?;
     if !meta.file_type().is_dir() {
         return Err(std::io::Error::new(
@@ -384,9 +387,7 @@ fn write_debug_error_log_to(
         "status": code,
         "response": detail,
     });
-    let txt = serde_json::to_vec(&dbg).map_err(|e| {
-        std::io::Error::new(std::io::ErrorKind::Other, e.to_string())
-    })?;
+    let txt = serde_json::to_vec(&dbg).map_err(|e| std::io::Error::other(e.to_string()))?;
     write_private_file(&path, &txt)?;
     Ok(path)
 }

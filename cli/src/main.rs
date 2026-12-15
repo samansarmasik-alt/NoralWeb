@@ -10,7 +10,7 @@
 //!   noral-cli --testmode
 //!   noral-cli --help
 
-#[path = "../../src/fetch.rs"]
+#[path = "../../src/fetch/mod.rs"]
 mod fetch;
 #[path = "../../src/research.rs"]
 mod research;
@@ -35,7 +35,7 @@ const C_DM: &str = "\x1b[90m";
 const C_GN: &str = "\x1b[32m";
 const C_RD: &str = "\x1b[31m";
 
-const SURUM: &str = "0.37.0";
+const SURUM: &str = env!("CARGO_PKG_VERSION");
 
 /// Renk kararı (çalışma-anı): boru/NO_COLOR/dumb uçta ANSI kapat.
 fn renk_acik() -> bool {
@@ -378,30 +378,25 @@ fn spin_if(enabled: bool, mesaj: &str) -> Spinner {
     }
 }
 
-fn open_url(u: &str) -> Result<(), String> {
-    let validated = fetch::validate_http_url(u).map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    {
-        std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", &validated])
-            .spawn()
-            .map_err(|e| e.to_string())?;
+fn spin(mesaj: &str) -> Spinner {
+    spin_if(spinner_etkin(), mesaj)
+}
+
+fn has_non_empty_host(rest: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return false;
     }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(&validated)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    if host_port.is_empty() {
+        return false;
     }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(&validated)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+    if host_port.starts_with('[') {
+        matches!(host_port.find(']'), Some(end) if end > 1)
+    } else {
+        let host = host_port.split(':').next().unwrap_or("");
+        !host.is_empty()
     }
-    Ok(())
 }
 
 /// Yalnızca geçerli `http://` veya `https://` URL'lerine izin verir.
@@ -444,14 +439,15 @@ fn open_url_command_for_os<'a>(
     }
 }
 
-fn open_url(u: &str) -> Result<(), &'static str> {
-    let url = validate_open_url(u)?;
-    let (program, args) = open_url_command_for_os(url, std::env::consts::OS);
+fn open_url(u: &str) -> Result<(), String> {
+    let trimmed = validate_open_url(u).map_err(|e| e.to_string())?;
+    let validated = fetch::validate_http_url(trimmed).map_err(|e| e.to_string())?;
+    let (program, args) = open_url_command_for_os(&validated, std::env::consts::OS);
     std::process::Command::new(program)
         .args(args)
         .spawn()
         .map(|_| ())
-        .map_err(|_| "tarayıcı başlatılamadı")
+        .map_err(|e| e.to_string())
 }
 
 /// Tek sonuç kartı: başlıklı üst çizgi + başlık + url/kaynak + 3 satıra kadar özet.
@@ -623,6 +619,7 @@ fn testmodu() {
 enum CliError {
     Usage(String),
     MissingKey(String),
+    #[allow(dead_code)]
     ModelError(String),
 }
 
@@ -1262,11 +1259,6 @@ mod url_tests {
         assert_eq!(lin_prog, "xdg-open");
         assert_eq!(lin_args, vec![payload]);
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     fn plain_pal() -> Pal {
         Pal { b: "", cy: "", mg: "", yl: "", dm: "", gn: "", rd: "", rst: "" }
@@ -1384,11 +1376,6 @@ mod tests {
         assert!(!out.contains("EVIL"), "untrusted OSC payload must be stripped");
         assert!(!out.as_bytes().contains(&b'\x07'), "BEL byte must be stripped");
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn open_url_rejects_non_http_and_control_chars() {
