@@ -76,6 +76,109 @@ fn kar_say(s: &str) -> usize {
     s.chars().count()
 }
 
+/// Terminal kaçış dizilerini (CSI, OSC, DCS/SOS/PM/APC, 2-bayt ESC) ve güvensiz
+/// kontrol / bidi karakterlerini temizler.
+fn sanitize_term(s: &str, allow_newlines: bool) -> String {
+    const MAX_CSI_LEN: usize = 64;
+    const MAX_OSC_LEN: usize = 512;
+    const MAX_ESC_INTER: usize = 8;
+
+    let chars: Vec<char> = s.chars().collect();
+    let len = chars.len();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+
+    while i < len {
+        let ch = chars[i];
+
+        // 7-bit CSI (\x1b[) veya 8-bit CSI (\u{009B})
+        if (ch == '\x1b' && chars.get(i + 1) == Some(&'[')) || ch == '\u{009b}' {
+            let mut j = if ch == '\x1b' { i + 2 } else { i + 1 };
+            let mut steps = 0usize;
+            while j < len && steps < MAX_CSI_LEN {
+                let c = chars[j];
+                if matches!(c, '\x20'..='\x3f') {
+                    j += 1;
+                    steps += 1;
+                } else if matches!(c, '\x40'..='\x7e') {
+                    j += 1;
+                    break;
+                } else {
+                    break;
+                }
+            }
+            i = j;
+            continue;
+        }
+
+        // 7-bit OSC/DCS/SOS/PM/APC (\x1b], \x1bP, \x1bX, \x1b^, \x1b_)
+        // veya 8-bit karşılıkları (\u{009D}, \u{0090}, \u{0098}, \u{009E}, \u{009F})
+        let is_7bit_str = ch == '\x1b' && matches!(chars.get(i + 1), Some(&']' | &'P' | &'X' | &'^' | &'_'));
+        let is_8bit_str = matches!(ch, '\u{009d}' | '\u{0090}' | '\u{0098}' | '\u{009e}' | '\u{009f}');
+        if is_7bit_str || is_8bit_str {
+            let mut j = if is_7bit_str { i + 2 } else { i + 1 };
+            let mut steps = 0usize;
+            while j < len && steps < MAX_OSC_LEN {
+                let c = chars[j];
+                if c == '\x07' || c == '\u{009c}' {
+                    j += 1;
+                    break;
+                }
+                if c == '\x1b' && chars.get(j + 1) == Some(&'\\') {
+                    j += 2;
+                    break;
+                }
+                if c == '\n' {
+                    break;
+                }
+                j += 1;
+                steps += 1;
+            }
+            i = j;
+            continue;
+        }
+
+        // Diğer ESC dizileri: 2-bayt ESC (\x1bc, \x1b7, vb.) veya ara baytlı (\x1b(B)
+        if ch == '\x1b' {
+            let mut j = i + 1;
+            let mut steps = 0usize;
+            while j < len && steps < MAX_ESC_INTER && matches!(chars[j], '\x20'..='\x2f') {
+                j += 1;
+                steps += 1;
+            }
+            if j < len && matches!(chars[j], '\x30'..='\x7e') {
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+
+        i += 1;
+
+        if allow_newlines && ch == '\n' {
+            out.push('\n');
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        // Görsel URL aldatmacasını önlemek için Unicode bidi kontrol karakterlerini at.
+        if matches!(
+            ch,
+            '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{061c}'
+        ) {
+            continue;
+        }
+        out.push(ch);
+    }
+
+    out
+}
+
 /// Uzunsa … ile kırp (Türkçe-güvenli: karakter sayar).
 fn kisalt(s: &str, n: usize) -> String {
     if kar_say(s) <= n {
@@ -135,20 +238,26 @@ fn skor_renk(p: &Pal, s: f64) -> &'static str {
 }
 
 /// Kutu gövde satırı: `│ içerik (sağa boşluklu) │`. `duz` renksiz uzunluktur.
-fn kutu_satir(p: &Pal, ic: usize, duz: usize, renkli: &str) {
+fn kutu_satir_to(out: &mut impl std::io::Write, p: &Pal, ic: usize, duz: usize, renkli: &str) {
     let bos = " ".repeat(ic.saturating_sub(1 + duz));
-    println!("{}│{} {}{}{}│{}", p.b, p.rst, renkli, bos, p.b, p.rst);
+    let _ = writeln!(out, "{}│{} {}{}{}│{}", p.b, p.rst, renkli, bos, p.b, p.rst);
+}
+
+fn kutu_satir(p: &Pal, ic: usize, duz: usize, renkli: &str) {
+    kutu_satir_to(&mut std::io::stdout().lock(), p, ic, duz, renkli);
 }
 
 /// Başlıklı kutu: üstte `╭─ başlık ──╮`, altta `╰──╯`.
 fn panel(p: &Pal, w: usize, baslik: &str, satirlar: &[String]) {
     let ic = w.saturating_sub(2);
-    let b = kisalt(baslik, ic.saturating_sub(4));
+    let temiz_baslik = sanitize_term(baslik, false);
+    let b = kisalt(&temiz_baslik, ic.saturating_sub(4));
     let duz = format!("╭─ {} ", b);
     let dolgu = "─".repeat(ic.saturating_sub(kar_say(&duz)));
     println!("{}╭─ {}{}{} {}{}╮{}", p.b, p.cy, b, p.b, dolgu, p.rst, p.rst);
     for s in satirlar {
-        kutu_satir(p, ic, kar_say(s), s);
+        let temiz = sanitize_term(s, false);
+        kutu_satir(p, ic, kar_say(&temiz), &temiz);
     }
     println!("{}╰{}╯{}", p.b, "─".repeat(ic), p.rst);
 }
@@ -158,11 +267,13 @@ fn liste(p: &Pal, w: usize, etiket: &str, items: &[String], en_cok: usize) {
     if items.is_empty() {
         return;
     }
-    let girinti = " ".repeat(kar_say(etiket) + 2);
-    let satirlar = wrap(&items.join(" · "), w.saturating_sub(kar_say(etiket) + 4));
+    let temiz_etiket = sanitize_term(etiket, false);
+    let temiz_items: Vec<String> = items.iter().map(|it| sanitize_term(it, false)).collect();
+    let girinti = " ".repeat(kar_say(&temiz_etiket) + 2);
+    let satirlar = wrap(&temiz_items.join(" · "), w.saturating_sub(kar_say(&temiz_etiket) + 4));
     for (i, s) in satirlar.iter().take(en_cok).enumerate() {
         if i == 0 {
-            println!("{}{}:{} {}", p.dm, etiket, p.rst, s);
+            println!("{}{}:{} {}", p.dm, temiz_etiket, p.rst, s);
         } else {
             println!("{}{}", girinti, s);
         }
@@ -267,46 +378,112 @@ fn spin_if(enabled: bool, mesaj: &str) -> Spinner {
     }
 }
 
-fn spin(mesaj: &str) -> Spinner {
-    spin_if(spinner_etkin(), mesaj)
-}
-
-fn open_url(u: &str) {
+fn open_url(u: &str) -> Result<(), String> {
+    let validated = fetch::validate_http_url(u).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("cmd").args(["/C", "start", "", u]).spawn();
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &validated])
+            .spawn()
+            .map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg(u).spawn();
+        std::process::Command::new("open")
+            .arg(&validated)
+            .spawn()
+            .map_err(|e| e.to_string())?;
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
-        let _ = std::process::Command::new("xdg-open").arg(u).spawn();
+        std::process::Command::new("xdg-open")
+            .arg(&validated)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Yalnızca geçerli `http://` veya `https://` URL'lerine izin verir.
+/// Kontrol karakterlerini, iç boşlukları ve Unicode satır ayırıcılarını reddeder.
+fn validate_open_url(u: &str) -> Result<&str, &'static str> {
+    if u.chars()
+        .any(|c| c.is_ascii_control() || c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+    {
+        return Err("kontrol karakteri veya satır ayırıcı yasak");
+    }
+    let trimmed = u.trim();
+    if trimmed.is_empty() {
+        return Err("boş URL");
+    }
+    if trimmed.chars().any(|c| c.is_whitespace()) {
+        return Err("URL içinde boşluk yasak");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if lower.starts_with("http://") {
+        &trimmed[7..]
+    } else if lower.starts_with("https://") {
+        &trimmed[8..]
+    } else {
+        return Err("yalnızca http:// ve https:// desteklenir");
+    };
+    if !has_non_empty_host(rest) {
+        return Err("geçersiz veya boş sunucu adı");
+    }
+    Ok(trimmed)
+}
+
+fn open_url_command_for_os<'a>(
+    url: &'a str,
+    target_os: &str,
+) -> (&'static str, Vec<&'a str>) {
+    match target_os {
+        "windows" => ("rundll32", vec!["url.dll,FileProtocolHandler", url]),
+        "macos" => ("open", vec!["--", url]),
+        _ => ("xdg-open", vec![url]),
     }
 }
 
+fn open_url(u: &str) -> Result<(), &'static str> {
+    let url = validate_open_url(u)?;
+    let (program, args) = open_url_command_for_os(url, std::env::consts::OS);
+    std::process::Command::new(program)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "tarayıcı başlatılamadı")
+}
+
 /// Tek sonuç kartı: başlıklı üst çizgi + başlık + url/kaynak + 3 satıra kadar özet.
-fn kart(p: &Pal, no: usize, r: &research::Ranked, w: usize) {
+fn kart_to(out: &mut impl std::io::Write, p: &Pal, no: usize, r: &research::Ranked, w: usize) {
     let ic = w.saturating_sub(2);
     let skor = format!("{:.2}", r.score);
     let bar = skor_bar(r.score);
     let rk = skor_renk(p, r.score);
     let duz = format!("╭─ {} ─ [{}] {} ", no, skor, bar);
     let dolgu = "─".repeat(ic.saturating_sub(kar_say(&duz)));
-    println!(
+    let _ = writeln!(
+        out,
         "{b}╭─ {yl}{b}{no}{rst}{b} ─ [{rk}{skor}{rst}{b}] {rk}{bar}{rst}{b} {dolgu}╮{rst}",
         b = p.b, yl = p.yl, no = no, rst = p.rst, rk = rk, skor = skor, bar = bar, dolgu = dolgu
     );
-    let baslik = kisalt(&r.title, ic.saturating_sub(1));
-    kutu_satir(p, ic, kar_say(&baslik), &format!("{}{}{}{}", p.b, p.cy, baslik, p.rst));
-    let url_duz = kisalt(&r.url, ic.saturating_sub(kar_say(&r.source) + 6));
-    let url_renkli = format!("{}{}{} · {}{}{}", p.dm, url_duz, p.rst, p.mg, r.source, p.rst);
-    kutu_satir(p, ic, kar_say(&format!("{} · {}", url_duz, r.source)), &url_renkli);
-    for s in wrap(&r.snippet, ic.saturating_sub(1)).into_iter().take(3) {
-        kutu_satir(p, ic, kar_say(&s), &s);
+    let title = sanitize_term(&r.title, false);
+    let url = sanitize_term(&r.url, false);
+    let source = sanitize_term(&r.source, false);
+    let snippet = sanitize_term(&r.snippet, false);
+    let baslik = kisalt(&title, ic.saturating_sub(1));
+    kutu_satir_to(out, p, ic, kar_say(&baslik), &format!("{}{}{}{}", p.b, p.cy, baslik, p.rst));
+    let url_duz = kisalt(&url, ic.saturating_sub(kar_say(&source) + 6));
+    let url_renkli = format!("{}{}{} · {}{}{}", p.dm, url_duz, p.rst, p.mg, source, p.rst);
+    kutu_satir_to(out, p, ic, kar_say(&format!("{} · {}", url_duz, source)), &url_renkli);
+    for s in wrap(&snippet, ic.saturating_sub(1)).into_iter().take(3) {
+        kutu_satir_to(out, p, ic, kar_say(&s), &s);
     }
-    println!("{}╰{}╯{}", p.b, "─".repeat(ic), p.rst);
+    let _ = writeln!(out, "{}╰{}╯{}", p.b, "─".repeat(ic), p.rst);
+}
+
+fn kart(p: &Pal, no: usize, r: &research::Ranked, w: usize) {
+    kart_to(&mut std::io::stdout().lock(), p, no, r, w);
 }
 
 /// Sonuç açma istemi: numara → tarayıcıda aç, Enter/q → geri.
@@ -329,8 +506,10 @@ fn open_prompt(results: &[research::Ranked]) {
         }
         match t.parse::<usize>() {
             Ok(n) if n >= 1 && n <= results.len() => {
-                open_url(&results[n - 1].url);
-                println!("{gn}✓ açıldı:{rst} {}", results[n - 1].url, gn = p.gn, rst = p.rst);
+                match open_url(&results[n - 1].url) {
+                    Ok(()) => println!("{gn}✓ açıldı:{rst} {}", results[n - 1].url, gn = p.gn, rst = p.rst),
+                    Err(e) => println!("{rd}✗ açılamadı:{rst} {} ({})", results[n - 1].url, e, rd = p.rd, rst = p.rst),
+                }
             }
             _ => println!("{rd}1-{len} arası bir numara yaz{rst}", rd = p.rd, len = results.len(), rst = p.rst),
         }
@@ -392,7 +571,8 @@ fn arastir(query: &str, deep: bool, apx: u8, limit: usize, json: bool) {
         format!("{:.1}sn", ms as f64 / 1000.0)
     };
     let ucret = if cost > 0.0 { format!("~${:.4}", cost) } else { "ücretsiz".to_string() };
-    panel(&p, w, &format!("\"{}\"", kisalt(query, w / 2)), &[format!(
+    let temiz_sorgu = sanitize_term(query, false);
+    panel(&p, w, &format!("\"{}\"", kisalt(&temiz_sorgu, w / 2)), &[format!(
         "{} sonuç · {} aday · {} kaynak · {} · {}",
         results.len(),
         raw_candidates,
@@ -501,15 +681,16 @@ fn ajan(message: &str, mode: &str) -> Result<(), CliError> {
         let reply = match sonuc {
             Ok(r) => r,
             Err(e) => {
-                return Err(CliError::ModelError(format!("model hatası: {}", e)));
+                eprintln!("model hatası: {}", sanitize_term(&e, false));
+                break;
             }
         };
         if reply.tool_calls.is_empty() {
             if reply.content.trim().is_empty() && !evidence.is_empty() {
                 println!("{}{}── bulgular ──{}", p.b, p.cy, p.rst);
-                println!("{}", evidence.join("\n"));
+                println!("{}", sanitize_term(&evidence.join("\n"), true));
             } else {
-                println!("{}", reply.content);
+                println!("{}", sanitize_term(&reply.content, true));
             }
             return Ok(());
         }
@@ -519,7 +700,12 @@ fn ajan(message: &str, mode: &str) -> Result<(), CliError> {
             p.cy,
             adim,
             p.rst,
-            reply.tool_calls.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(" + ")
+            reply
+                .tool_calls
+                .iter()
+                .map(|t| sanitize_term(&t.name, false))
+                .collect::<Vec<_>>()
+                .join(" + ")
         );
         messages.push(nim::Msg {
             role: "assistant".into(),
@@ -539,10 +725,12 @@ fn ajan(message: &str, mode: &str) -> Result<(), CliError> {
                         let ranked = research::rank(&research::NeuralRank, &snap.net, q, cands);
                         for c in ranked.iter().take(5) {
                             if evidence.len() < 10 {
+                                let title = sanitize_term(&c.title, false);
+                                let url = sanitize_term(&c.url, false);
                                 evidence.push(format!(
                                     "- {} ({})",
-                                    c.title.chars().take(90).collect::<String>(),
-                                    c.url
+                                    title.chars().take(90).collect::<String>(),
+                                    url
                                 ));
                             }
                         }
@@ -565,10 +753,12 @@ fn ajan(message: &str, mode: &str) -> Result<(), CliError> {
                     match fetch::fetch_page(u) {
                         Some(p) => {
                             if evidence.len() < 10 {
+                                let title = sanitize_term(&p.title, false);
+                                let text = sanitize_term(&p.text, false);
                                 evidence.push(format!(
                                     "- SAYFA {}: {}",
-                                    p.title.chars().take(80).collect::<String>(),
-                                    p.text.chars().take(300).collect::<String>()
+                                    title.chars().take(80).collect::<String>(),
+                                    text.chars().take(300).collect::<String>()
                                 ));
                             }
                             serde_json::json!({
@@ -592,7 +782,7 @@ fn ajan(message: &str, mode: &str) -> Result<(), CliError> {
     }
     if !evidence.is_empty() {
         println!("{}{}── bulgular ──{}", p.b, p.cy, p.rst);
-        println!("{}", evidence.join("\n"));
+        println!("{}", sanitize_term(&evidence.join("\n"), true));
     }
     Ok(())
 }
@@ -985,5 +1175,341 @@ mod tests {
         let s2 = spin_if(false, "test");
         assert!(!s2.is_active());
         s2.stop();
+    }
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_valid_http_and_https_urls() {
+        assert_eq!(validate_open_url("http://example.com"), Ok("http://example.com"));
+        assert_eq!(
+            validate_open_url("  https://example.com/path?a=1&b=2#frag  "),
+            Ok("https://example.com/path?a=1&b=2#frag")
+        );
+        assert_eq!(validate_open_url("HTTP://EXAMPLE.COM:8080/x"), Ok("HTTP://EXAMPLE.COM:8080/x"));
+        assert_eq!(validate_open_url("https://[::1]:8443/"), Ok("https://[::1]:8443/"));
+    }
+
+    #[test]
+    fn rejects_dangerous_schemes_and_missing_hosts() {
+        for bad in [
+            "",
+            "   ",
+            "about:blank",
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "file:///etc/passwd",
+            "FILE:///C:/Windows/win.ini",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "http://",
+            "https://",
+            "http:///path",
+            "https://?query=1",
+            "http://:80/path",
+            "http://user@/path",
+            "http://[]/path",
+        ] {
+            assert!(validate_open_url(bad).is_err(), "expected rejection for {bad:?}");
+            assert!(open_url(bad).is_err(), "expected open_url rejection for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_control_chars_whitespace_and_unicode_line_separators() {
+        for bad in [
+            "https://example.com/\nalert(1)",
+            "https://example.com/\r\ncalc.exe",
+            "https://example.com/\tfoo",
+            "https://example.com/\0foo",
+            "https://example.com/\x1fbad",
+            "https://example.com/\x7fbad",
+            "https://example.com/with space",
+            "https://example.com/\u{2028}break",
+            "https://example.com/\u{2029}break",
+            "https://example.com\n",
+            "\nhttps://example.com",
+        ] {
+            assert!(validate_open_url(bad).is_err(), "expected rejection for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn windows_launcher_avoids_cmd_shell_for_metacharacter_payloads() {
+        // Space-separated Windows cmd injection payload is rejected outright.
+        assert!(validate_open_url("https://example.com/ & calc.exe").is_err());
+        assert!(validate_open_url("https://example.com/ | calc.exe").is_err());
+
+        // Even when a valid URL contains '&' (normal query separator) or '^',
+        // Windows invokes rundll32 directly rather than cmd /C start.
+        let payload = "https://example.com/?a=1&calc.exe";
+        let valid = validate_open_url(payload).expect("valid query URL");
+        let (prog, args) = open_url_command_for_os(valid, "windows");
+        assert_eq!(prog, "rundll32");
+        assert_ne!(prog, "cmd");
+        assert_eq!(args, vec!["url.dll,FileProtocolHandler", payload]);
+
+        // macOS passes '--' before the URL to prevent option injection.
+        let (mac_prog, mac_args) = open_url_command_for_os(valid, "macos");
+        assert_eq!(mac_prog, "open");
+        assert_eq!(mac_args, vec!["--", payload]);
+
+        // Linux passes the validated URL directly to xdg-open.
+        let (lin_prog, lin_args) = open_url_command_for_os(valid, "linux");
+        assert_eq!(lin_prog, "xdg-open");
+        assert_eq!(lin_args, vec![payload]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain_pal() -> Pal {
+        Pal { b: "", cy: "", mg: "", yl: "", dm: "", gn: "", rd: "", rst: "" }
+    }
+
+    fn color_pal() -> Pal {
+        Pal { b: C_B, cy: C_CY, mg: C_MG, yl: C_YL, dm: C_DM, gn: C_GN, rd: C_RD, rst: C_RST }
+    }
+
+    #[test]
+    fn sanitize_strips_csi_osc_and_controls() {
+        // 7-bit CSI
+        assert_eq!(sanitize_term("Safe\x1b[31mINJECTED\x1b[0m!", false), "SafeINJECTED!");
+        assert_eq!(sanitize_term("\x1b[?25lhidden\x1b[?25h", false), "hidden");
+
+        // 8-bit CSI (\u{009B})
+        assert_eq!(sanitize_term("ab\u{009b}31mcd", false), "abcd");
+
+        // OSC terminated with BEL and ST
+        assert_eq!(sanitize_term("pre\x1b]0;CANARY_TITLE\x07post", false), "prepost");
+        assert_eq!(sanitize_term("pre\x1b]52;c;SGVsbG8=\x1b\\post", false), "prepost");
+        assert_eq!(sanitize_term("pre\u{009d}0;CANARY\u{009c}post", false), "prepost");
+
+        // 2-byte and intermediate ESC sequences
+        assert_eq!(sanitize_term("\x1bcReset\x1b(BText\x1b7!", false), "ResetText!");
+
+        // Raw control characters (\r, \x07, \x00, \x7f)
+        assert_eq!(sanitize_term("foo\rbar\x07baz\x00qux\x7f", false), "foobarbazqux");
+
+        // Newlines: stripped when allow_newlines=false, preserved when true
+        assert_eq!(sanitize_term("satir1\r\nsatir2\nsatir3", false), "satir1satir2satir3");
+        assert_eq!(sanitize_term("satir1\r\nsatir2\nsatir3", true), "satir1\nsatir2\nsatir3");
+
+        // Unicode bidi override characters (URL spoofing)
+        assert_eq!(sanitize_term("https://example.com/\u{202e}fdp.exe", false), "https://example.com/fdp.exe");
+    }
+
+    #[test]
+    fn sanitize_preserves_turkish_and_punctuation() {
+        let tr = "ğüşıöçĞÜŞİÖÇ — NöralWeb: (test), [1/2], https://ornek.com/?a=1&b=2!";
+        assert_eq!(sanitize_term(tr, false), tr);
+        assert_eq!(sanitize_term(tr, true), tr);
+    }
+
+    #[test]
+    fn sanitize_handles_unterminated_sequences_bounded() {
+        // Unterminated OSC stops at newline so subsequent lines survive
+        let s = "ilk\x1b]0;unterminated\nikinci";
+        assert_eq!(sanitize_term(s, true), "ilk\nikinci");
+
+        // Unterminated OSC at EOF does not panic and strips payload
+        assert_eq!(sanitize_term("ok\x1b]0;CANARY", false), "ok");
+
+        // Unterminated CSI at EOF does not panic
+        assert_eq!(sanitize_term("ok\x1b[31;1", false), "ok");
+
+        // Lone ESC at EOF does not panic
+        assert_eq!(sanitize_term("ok\x1b", false), "ok");
+
+        // Excessively long unterminated OSC stops after bound instead of consuming entire input
+        let long_osc = format!("start\x1b]0;{}TAIL", "a".repeat(600));
+        let cleaned = sanitize_term(&long_osc, false);
+        assert!(cleaned.starts_with("start"));
+        assert!(cleaned.ends_with("TAIL"));
+        assert!(!cleaned.contains('\x1b'));
+    }
+
+    #[test]
+    fn kart_regression_strips_untrusted_escapes_no_color() {
+        let cand = research::Candidate {
+            title: "Safe\x1b[31mINJECTED_ESC\x1b[0m".to_string(),
+            url: "https://example.com/?ref=\x1b]0;CANARY_URL\x07".to_string(),
+            snippet: "Snippet text\x1b]0;CANARY_TITLE\x07".to_string(),
+            source: "mock-src".to_string(),
+            depth: 0,
+            page: String::new(),
+        };
+        let net = neural::net();
+        let ranked = research::rank(&research::NeuralRank, &net, "Safe", vec![cand]);
+        assert_eq!(ranked.len(), 1);
+
+        let mut buf = Vec::new();
+        kart_to(&mut buf, &plain_pal(), 1, &ranked[0], 80);
+        let out = String::from_utf8(buf).expect("valid utf-8");
+
+        assert!(out.contains("Safe"), "stdout should contain Safe: {out}");
+        assert!(out.contains("mock-src"), "stdout should contain mock-src: {out}");
+        assert!(!out.contains("CANARY_URL"), "OSC URL payload leaked: {out}");
+        assert!(!out.contains("CANARY_TITLE"), "OSC title payload leaked: {out}");
+        assert!(!out.contains("[31m"), "CSI parameter leaked: {out}");
+        assert!(!out.as_bytes().contains(&b'\x1b'), "ESC byte found in output: {out:?}");
+        assert!(!out.as_bytes().contains(&b'\x07'), "BEL byte found in output: {out:?}");
+    }
+
+    #[test]
+    fn kart_preserves_own_palette_colors() {
+        let cand = research::Candidate {
+            title: "Türkçe Başlık \x1b]0;EVIL\x07".to_string(),
+            url: "https://ornek.com".to_string(),
+            snippet: "ğüşıöçĞÜŞİÖÇ".to_string(),
+            source: "wiki".to_string(),
+            depth: 0,
+            page: String::new(),
+        };
+        let net = neural::net();
+        let ranked = research::rank(&research::NeuralRank, &net, "Türkçe", vec![cand]);
+
+        let mut buf = Vec::new();
+        kart_to(&mut buf, &color_pal(), 1, &ranked[0], 80);
+        let out = String::from_utf8(buf).expect("valid utf-8");
+
+        assert!(out.contains(C_CY), "own palette cyan should be preserved");
+        assert!(out.contains(C_RST), "own palette reset should be preserved");
+        assert!(out.contains("ğüşıöçĞÜŞİÖÇ"), "Turkish UTF-8 should be preserved");
+        assert!(!out.contains("EVIL"), "untrusted OSC payload must be stripped");
+        assert!(!out.as_bytes().contains(&b'\x07'), "BEL byte must be stripped");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_url_rejects_non_http_and_control_chars() {
+        for bad in [
+            "file:///etc/hosts",
+            "custom-scheme://marker",
+            "javascript:alert(1)",
+            "https://example.com/\r\nfoo",
+            "https://example.com/\n",
+            "https://example.com/\0",
+            "http://",
+            "https:///no-host",
+            "",
+        ] {
+            assert!(open_url(bad).is_err(), "expected rejection for {:?}", bad);
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn open_url_and_pipeline_mock_xdg_open() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = std::env::temp_dir().join(format!("noral_cli_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let log_path = tmp.join("xdg_open.log");
+        let mock_bin = tmp.join("xdg-open");
+        let script = format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"{}\"\n", log_path.display());
+        std::fs::write(&mock_bin, script).unwrap();
+        let mut perms = std::fs::metadata(&mock_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&mock_bin, perms).unwrap();
+
+        let old_path = std::env::var_os("PATH");
+        let new_path = match &old_path {
+            Some(p) => format!("{}:{}", tmp.display(), p.to_string_lossy()),
+            None => tmp.display().to_string(),
+        };
+        std::env::set_var("PATH", &new_path);
+
+        // 1) Direct rejection must never invoke xdg-open.
+        assert!(open_url("file:///etc/hosts").is_err());
+        assert!(open_url("custom-scheme://marker").is_err());
+        assert!(open_url("javascript:alert(1)").is_err());
+        assert!(open_url("https://example.com/?a=1\r\n&b=2").is_err());
+
+        // 2) End-to-end offline pipeline: candidates -> filter_and_dedup -> rank -> open_url.
+        let mut cands = vec![
+            research::Candidate {
+                title: "File".into(),
+                url: "file:///etc/hosts".into(),
+                snippet: "c".into(),
+                source: "searxng".into(),
+                depth: 0,
+                page: String::new(),
+            },
+            research::Candidate {
+                title: "Custom".into(),
+                url: "custom-scheme://marker".into(),
+                snippet: "c".into(),
+                source: "searxng".into(),
+                depth: 0,
+                page: String::new(),
+            },
+            research::Candidate {
+                title: "Safe Query".into(),
+                url: "https://example.com/?a=1&echo+NORAL_CANARY".into(),
+                snippet: "safe query example".into(),
+                source: "searxng".into(),
+                depth: 0,
+                page: String::new(),
+            },
+            research::Candidate {
+                title: "Uppercase Scheme".into(),
+                url: "HTTPS://EXAMPLE.COM/?a=1&b=2&c=%20".into(),
+                snippet: "uppercase scheme example".into(),
+                source: "wiby".into(),
+                depth: 0,
+                page: String::new(),
+            },
+        ];
+        fetch::filter_and_dedup_candidates(&mut cands);
+        assert_eq!(cands.len(), 2);
+
+        let net = neural::net();
+        let ranked = research::rank(&research::NeuralRank, &net, "example", cands);
+        assert_eq!(ranked.len(), 2);
+        for r in &ranked {
+            assert!(open_url(&r.url).is_ok(), "expected ok for {}", r.url);
+        }
+
+        // Wait briefly for the spawned mock xdg-open processes to flush logs.
+        let mut log_content = String::new();
+        for _ in 0..50 {
+            log_content = std::fs::read_to_string(&log_path).unwrap_or_default();
+            if log_content.lines().count() >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        if let Some(p) = old_path {
+            std::env::set_var("PATH", p);
+        } else {
+            std::env::remove_var("PATH");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert!(!log_content.contains("file:///etc/hosts"));
+        assert!(!log_content.contains("custom-scheme://marker"));
+        assert!(!log_content.contains("javascript:alert(1)"));
+        assert!(
+            log_content.lines().any(|l| l == "https://example.com/?a=1&echo+NORAL_CANARY"),
+            "missing canary query URL in log: {:?}",
+            log_content
+        );
+        assert!(
+            log_content.lines().any(|l| l == "https://example.com/?a=1&b=2&c=%20"),
+            "missing normalized uppercase URL in log: {:?}",
+            log_content
+        );
     }
 }
