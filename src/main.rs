@@ -62,7 +62,7 @@ struct HistMsg {
 }
 
 /// Servis anahtar dosyası. NIM dış depodadır (%APPDATA%/NoralWeb).
-fn key_path(service: &str) -> std::path::PathBuf {
+fn key_path(service: &str) -> Option<std::path::PathBuf> {
     if service == "nim" {
         return nim::nim_key_path();
     }
@@ -75,23 +75,24 @@ fn key_path(service: &str) -> std::path::PathBuf {
         _ => "brave-key.txt",
     };
     // Önce exe yanı, yoksa %APPDATA%/NoralWeb (OneDrive senkron derdine çare).
-    let exe_yani = std::env::current_exe()
+    if let Some(exe_yani) = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| std::env::temp_dir())
-        .join(file);
-    if exe_yani.exists() {
-        exe_yani
-    } else {
-        nim::appdata_dir().join(file)
+        .and_then(|p| p.parent().map(|d| d.join(file)))
+    {
+        if exe_yani.exists() {
+            return Some(exe_yani);
+        }
     }
+    nim::appdata_dir().map(|d| d.join(file))
 }
 
 fn has_key(service: &str) -> bool {
-    key_path(service).exists()
-        && std::fs::read_to_string(key_path(service))
-            .map(|k| !k.trim().is_empty())
-            .unwrap_or(false)
+    let Some(path) = key_path(service) else {
+        return false;
+    };
+    std::fs::read_to_string(path)
+        .map(|k| !k.trim().is_empty())
+        .unwrap_or(false)
 }
 
 fn has_non_empty_host(rest: &str) -> bool {
@@ -789,10 +790,9 @@ fn main() {
                         && !key.is_empty()
                         && key.len() < 300
                     {
-                        if service == "nim" {
-                            let _ = std::fs::create_dir_all(nim::appdata_dir());
+                        if let Some(path) = key_path(&service) {
+                            ok = nim::write_key_file(&path, &key).is_ok();
                         }
-                        ok = std::fs::write(key_path(&service), &key).is_ok();
                     }
                     let payload = serde_json::json!({
                         "saved": ok,

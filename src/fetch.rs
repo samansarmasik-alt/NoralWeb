@@ -874,7 +874,10 @@ fn src_github(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) 
 
 /// 5) Brave Search — exe yanı öncelikli, yedek appdata (ücretsiz anahtar).
 fn src_brave(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
-    let Ok(key) = std::fs::read_to_string(anahtar_yolu("brave-key.txt")) else {
+    let Some(p) = anahtar_yolu("brave-key.txt") else {
+        return;
+    };
+    let Ok(key) = std::fs::read_to_string(p) else {
         return;
     };
     let key = key.trim().to_string();
@@ -1441,21 +1444,21 @@ fn src_so_users(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>
 }
 
 /// Anahtar yolu: önce exe yanı, yoksa %APPDATA%/NoralWeb (OneDrive senkron derdine çare).
-fn anahtar_yolu(dosya: &str) -> std::path::PathBuf {
+fn anahtar_yolu(dosya: &str) -> Option<std::path::PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(d) = exe.parent() {
             let p = d.join(dosya);
             if p.exists() {
-                return p;
+                return Some(p);
             }
         }
     }
-    crate::nim::appdata_dir().join(dosya)
+    crate::nim::appdata_dir().map(|d| d.join(dosya))
 }
 
 /// Apinex anahtarı (exe yanı öncelikli, yedek appdata).
 fn apinex_key() -> Option<String> {
-    let k = std::fs::read_to_string(anahtar_yolu("apinex-key.txt")).ok()?;
+    let k = std::fs::read_to_string(anahtar_yolu("apinex-key.txt")?).ok()?;
     let k = k.trim().to_string();
     if k.is_empty() {
         None
@@ -1949,7 +1952,7 @@ fn provider_key(service: &str) -> Option<String> {
         "langsearch" => "langsearch-key.txt",
         _ => return None,
     };
-    let p = anahtar_yolu(file);
+    let p = anahtar_yolu(file)?;
     let k = std::fs::read_to_string(p).ok()?.trim().to_string();
     if k.is_empty() {
         None
