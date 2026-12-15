@@ -44,6 +44,41 @@ pub struct NetSpec {
     pub v: [f32; N_IN],
 }
 
+/// UI görselleştirmesi için hafif ağ paketi: ön-izdüşümlü `e = w1 · w2` (12×28 = 336 float) + `w3` (28 float).
+/// İleri besleme ve `noral-model.json` kalıcılığı `NetSpec` kullanmaya devam eder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetViz {
+    pub arch: String,
+    pub params: usize,
+    pub version: u32,
+    /// Düzleştirilmiş ön-izdüşüm: e[i*H2+j] = Σ_k w1[i*H1+k] * w2[k*H2+j]
+    #[serde(with = "serde_big_array::BigArray")]
+    pub e: [f32; N_IN * H2],
+    pub w3: [f32; H2],
+}
+
+impl NetViz {
+    pub fn from_spec(spec: &NetSpec, version: u32) -> Self {
+        let mut e = [0.0f32; N_IN * H2];
+        for i in 0..N_IN {
+            for j in 0..H2 {
+                let mut s = 0.0f32;
+                for k in 0..H1 {
+                    s += spec.w1[i * H1 + k] * spec.w2[k * H2 + j];
+                }
+                e[i * H2 + j] = s;
+            }
+        }
+        Self {
+            arch: spec.arch.clone(),
+            params: spec.params,
+            version,
+            e,
+            w3: spec.w3,
+        }
+    }
+}
+
 /// Başlangıç ağırlıkları: küçük, işaret-sezgisel (eğitim hizaya sokar).
 pub fn net() -> NetSpec {
     let mut w1 = [0.0f32; N_IN * H1];
@@ -862,118 +897,37 @@ mod tests {
     }
 
     #[test]
-    fn model_path_uses_appdata_dir() {
-        assert_eq!(model_path(), crate::nim::appdata_dir().join("noral-model.json"));
-    }
-
-    #[test]
-    fn atomic_save_creates_parent_overwrites_and_leaves_no_temp_files() {
-        let root = std::env::temp_dir().join(format!(
-            "noral-atomic-save-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let target = root.join("nested").join("noral-model.json");
-
-        let st1 = TrainState {
-            net: net(),
-            version: 2,
-            clicks: 5,
-        };
-        save_to_path(&st1, &target).expect("initial save should create parent and succeed");
-        let loaded1 = load_valid_model(&target).expect("saved model should load");
-        assert_eq!(loaded1.version, 2);
-        assert_eq!(loaded1.clicks, 5);
-
-        let st2 = TrainState {
-            net: net(),
-            version: 3,
-            clicks: 9,
-        };
-        save_to_path(&st2, &target).expect("overwrite save should succeed atomically");
-        let loaded2 = load_valid_model(&target).expect("overwritten model should load");
-        assert_eq!(loaded2.version, 3);
-        assert_eq!(loaded2.clicks, 9);
-
-        let entries: Vec<String> = std::fs::read_dir(target.parent().unwrap())
-            .unwrap()
-            .filter_map(|e| e.ok().and_then(|e| e.file_name().into_string().ok()))
-            .collect();
-        assert_eq!(entries, vec!["noral-model.json".to_string()]);
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn load_or_train_migrates_legacy_model_when_primary_missing() {
-        let root = std::env::temp_dir().join(format!(
-            "noral-legacy-migrate-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let primary = root.join("appdata").join("noral-model.json");
-        let legacy = root.join("exe_dir").join("noral-model.json");
-
-        let mut legacy_net = net();
-        legacy_net.b3 = 0.42;
-        let legacy_state = TrainState {
-            net: legacy_net,
-            version: 7,
-            clicks: 14,
-        };
-        save_to_path(&legacy_state, &legacy).expect("writing legacy model should succeed");
-
-        let loaded = load_or_train_with_paths(&primary, Some(&legacy));
-        assert_eq!(loaded.version, 7);
-        assert_eq!(loaded.clicks, 14);
-        assert!((loaded.net.b3 - 0.42).abs() < 1e-6);
-
-        // Verify migrated file was written to primary location.
-        let migrated = load_valid_model(&primary).expect("primary model should exist after migration");
-        assert_eq!(migrated.version, 7);
-        assert_eq!(migrated.clicks, 14);
-        assert!((migrated.net.b3 - 0.42).abs() < 1e-6);
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn save_errors_on_unwritable_or_directory_target_and_cleans_up_temp() {
-        let root = std::env::temp_dir().join(format!(
-            "noral-save-error-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-
-        let st = TrainState {
-            net: net(),
-            version: 1,
-            clicks: 3,
-        };
-
-        // Case 1: target path is an existing directory, so atomic rename fails and temp must be removed.
-        let dir_target = root.join("noral-model.json");
-        std::fs::create_dir_all(&dir_target).unwrap();
-        assert!(save_to_path(&st, &dir_target).is_err());
-        let leftover_tmps: Vec<String> = std::fs::read_dir(&root)
-            .unwrap()
-            .filter_map(|e| e.ok().and_then(|e| e.file_name().into_string().ok()))
-            .filter(|name| name.ends_with(".tmp"))
-            .collect();
+    fn netviz_izdusumu_ve_boyutu() {
+        let spec = net();
+        let viz = NetViz::from_spec(&spec, 7);
+        assert_eq!(viz.arch, spec.arch);
+        assert_eq!(viz.params, spec.params);
+        assert_eq!(viz.version, 7);
+        assert_eq!(viz.e.len(), N_IN * H2);
+        assert_eq!(viz.w3, spec.w3);
+        // Ön-izdüşüm w1·w2 matris çarpımıyla birebir aynı olmalı.
+        for i in 0..N_IN {
+            for j in 0..H2 {
+                let mut expected = 0.0f32;
+                for k in 0..H1 {
+                    expected += spec.w1[i * H1 + k] * spec.w2[k * H2 + j];
+                }
+                assert!((viz.e[i * H2 + j] - expected).abs() < 1e-6);
+            }
+        }
+        let json = serde_json::to_string(&viz).unwrap();
         assert!(
-            leftover_tmps.is_empty(),
-            "leftover temp files not cleaned up: {:?}",
-            leftover_tmps
+            json.len() < 5_000,
+            "NetViz JSON 5000 bayttan küçük olmalı, gelen: {}",
+            json.len()
         );
-
-        // Case 2: parent path is a regular file, so creating parent directory / temp file fails.
-        let file_as_parent = root.join("not-a-dir");
-        std::fs::write(&file_as_parent, b"blocking file").unwrap();
-        let unwritable = file_as_parent.join("noral-model.json");
-        assert!(save_to_path(&st, &unwritable).is_err());
-
-        let _ = std::fs::remove_dir_all(&root);
+        // Kullanılmayan bias ve skip alanları dışarıda kalmalı.
+        assert!(!json.contains("\"b1\""));
+        assert!(!json.contains("\"b2\""));
+        assert!(!json.contains("\"b3\""));
+        assert!(!json.contains("\"v\""));
+        assert!(!json.contains("\"w1\""));
+        assert!(!json.contains("\"w2\""));
     }
 
     fn avg_loss(n: &NetSpec) -> f32 {

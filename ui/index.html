@@ -225,6 +225,10 @@ kbd{background:rgba(255,255,255,.06);border:1px solid var(--line2);border-bottom
 .modeseg button.on{background:var(--grad);color:var(--on-grad);font-weight:700}
 .copybtn{font-size:11px;border-radius:8px;padding:5px 11px;cursor:pointer;border:1px solid var(--border-control);background:rgba(255,255,255,.04);transition:.15s}
 .copybtn:hover{border-color:var(--acc1)}
+#moreWrap{display:flex;justify-content:center;padding:8px 0 24px}
+#loadMore{font-size:12.5px;border-radius:11px;padding:9px 20px;cursor:pointer;border:1px solid var(--line2);background:rgba(255,255,255,.05);color:var(--txt);transition:.15s}
+#loadMore:hover{border-color:var(--acc1)}
+#loadMore:disabled{opacity:.55;cursor:default}
 @media (min-width:1100px){
   #omnibox{flex:1 1 120px}
 }
@@ -580,11 +584,12 @@ function doResearch(q){
   res.innerHTML="<h2><span>"+esc(q)+"</span> "+T("r_searching")+"</h2><div id='rmeta'><span>"+T("r_connect")+"</span></div>"
     +"<div id='pipe'><div class='step run'><b>"+T("p_collect")+"</b>"+T("p_collect_sub")+"</div><div class='step'><b>"+T("p_score")+"</b>"+T("p_score_sub")+"</div><div class='step'><b>"+T("p_rank")+"</b>"+T("p_rank_sub")+"</div></div>"
     +"<div class='skel'><i style='width:60%'></i><i></i><i style='width:80%'></i></div>".repeat(2);
-  try{window.ipc.postMessage(JSON.stringify({cmd:"research",query:q,depth:DEPTH,apx:APX,harvest:HST}))}
+  try{window.ipc.postMessage(JSON.stringify({cmd:"research",query:q,depth:DEPTH,apx:APX,mode:MODE,net_version:NETW?NETW.version:null}))}
   catch(e){res.innerHTML="<div id='offline'>"+esc(T("err_core"))+"</div>"}
 }
 let lastTerms=[];
 let MODE="klasik";
+let PAGE_DMAX=0.001,PAGE_LOADING=false,LAST_HOVER_CARD=-1;
 function mkey(r){return ((MODE==="noral"?r.detail.neural:r.detail.classic_norm)*r.detail.mmr_penalty)}
 function sendClick(r,above){
   try{window.ipc.postMessage(JSON.stringify({cmd:"click",feats:r.feats,
@@ -603,44 +608,72 @@ function renderStatus(){
     el.textContent=T("st_ready");
   }
 }
-function syncPinUI(){
-  res.querySelectorAll(".card").forEach(c=>{
-    const on=PINNED!==null&&+c.getAttribute("data-i")===PINNED;
-    c.classList.toggle("pinned",on);
-    c.setAttribute("aria-pressed",on?"true":"false");
-  });
-  res.querySelectorAll("[data-p]").forEach(btn=>{
-    const on=PINNED!==null&&+btn.getAttribute("data-p")===PINNED;
-    btn.setAttribute("aria-pressed",on?"true":"false");
-    btn.classList.toggle("pinned",on);
-  });
-  const ub=$("unpinBtn");
-  if(ub){ub.textContent=T("net_unpin");ub.classList.toggle("hidden",PINNED===null);}
+function renderCardHtml(r,i,dmax,localIdx){
+  const w=Math.max(3,Math.round(mkey(r)/dmax*100));
+  const delay=(Math.min(localIdx==null?i:localIdx,12)*0.03).toFixed(2);
+  return "<div class='card' data-i='"+i+"' style='animation-delay:"+delay+"s'><div class='row'><div class='rank'>"+(i+1)+"</div><div style='flex:1;min-width:0'>"
+    +"<h3><a href='#' data-u=\""+esc(r.url)+"\">"+hl(r.title)+"</a></h3>"
+    +"<div class='url'>"+esc(r.url)+"</div><p>"+hl(r.snippet||T("card_nodesc"))+"</p>"
+    +"<div class='scorebar'><i style='width:"+w+"%'></i></div>"
+    +"<div class='detail'><span class='srcchip'>"+esc(r.source)+"</span><span>"+esc(T("card_score"))+" <b>"+mkey(r).toFixed(2)+"</b></span>"
+    +"<span style='color:#c4b5fd'>"+esc(T("card_neural"))+" <b>"+r.detail.neural+"</b></span>"
+    +"<span>"+esc(T("card_classic"))+" <b>"+r.detail.classic_norm+"</b></span>"
+    +"<span>BM25 <b>"+r.detail.bm25+"</b></span><span>"+esc(T("card_cosine"))+" <b>"+r.detail.cosine+"</b></span>"
+    +"<span>"+esc(T("card_auth"))+" <b>"+r.detail.authority+"</b></span>"+(r.detail.mmr_penalty<1?"<span>MMR <b>×"+r.detail.mmr_penalty+"</b></span>":"")
+    +"<span class='actions'><button class='copybtn' data-c='"+i+"'>"+T("card_copy")+"</button><button class='copybtn' data-b='"+i+"'>★</button><button class='go' data-u=\""+esc(r.url)+"\" data-i='"+i+"'>"+T("card_open")+"</button></span></div>"
+    +"</div></div></div>";
 }
-function togglePin(i){
-  if(PINNED===i){
-    PINNED=null;
-    syncPinUI();
-  }else{
-    PINNED=i;
-    syncPinUI();
-    if(LASTREP&&LASTREP.results[i])drawNet(LASTREP.results[i]);
+function renderMoreBtn(){
+  const wrap=$("moreWrap");if(!wrap)return;
+  if(!LASTREP||!LASTREP.has_more){wrap.innerHTML="";return}
+  const loaded=LASTREP.results.length, total=LASTREP.total_results||loaded;
+  wrap.innerHTML="<button type='button' id='loadMore'"+(PAGE_LOADING?" disabled":"")+">"
+    +esc(PAGE_LOADING?T("loading_more"):T("load_more")+" ("+loaded+" / "+total+")")+"</button>";
+}
+function loadMorePage(){
+  if(!LASTREP||!LASTREP.has_more||PAGE_LOADING)return;
+  PAGE_LOADING=true;
+  renderMoreBtn();
+  try{window.ipc.postMessage(JSON.stringify({cmd:"research_page",search_id:LASTREP.search_id,offset:LASTREP.results.length,limit:LASTREP.limit||30,mode:MODE}))}
+  catch(e){PAGE_LOADING=false;renderMoreBtn()}
+}
+function switchRankMode(nextMode){
+  if(nextMode!=="klasik"&&nextMode!=="noral")return;
+  MODE=nextMode;
+  try{localStorage.setItem("noral_mode",MODE)}catch(e){}
+  res.querySelectorAll("#rmeta .modeseg button").forEach(x=>x.classList.toggle("on",x.getAttribute("data-m")===MODE));
+  renderStatus();
+  if(!LASTREP)return;
+  if(LASTREP.search_id!=null&&window.ipc&&typeof window.ipc.postMessage==="function"){
+    PAGE_LOADING=true;
+    renderMoreBtn();
+    try{window.ipc.postMessage(JSON.stringify({cmd:"research_page",search_id:LASTREP.search_id,offset:0,limit:LASTREP.limit||30,mode:MODE}));return}
+    catch(e){PAGE_LOADING=false}
   }
+  LASTREP.results.sort((a,b)=>mkey(b)-mkey(a));
+  PAGE_DMAX=Math.max.apply(null,LASTREP.results.map(mkey).concat([0.001]));
+  const box=$("cards");
+  if(box)box.innerHTML=LASTREP.results.map((r,i)=>renderCardHtml(r,i,PAGE_DMAX,i)).join("");
+  renderMoreBtn();
+  if(LASTREP.results[0]&&PINNED==null)drawNet(LASTREP.results[0]);
 }
 window.__noralPush=function(rep){
   if(!rep||!rep.results){res.innerHTML="<div id='offline'>"+esc(T("err_empty"))+"</div>";return}
-  LASTREP=rep;PINNED=null;NETW=rep.net||null;window.__inTest=false;
+  if(rep.total_results==null)rep.total_results=rep.results.length;
+  if(rep.offset==null)rep.offset=0;
+  if(rep.limit==null)rep.limit=30;
+  LASTREP=rep;PINNED=null;PAGE_LOADING=false;LAST_HOVER_CARD=-1;
+  if(rep.net)NETW=rep.net;
+  window.__inTest=false;
   $("stxt").dataset.live="1";
   renderStatus();
   if(NETW)renderNetArch();
   lastTerms=rep.query.toLowerCase().split(/[^a-zçğıöşü0-9]+/i).filter(s=>s.length>2);
-  const results=rep.results.filter(r=>r&&isSafeHttpUrl(r.url));
-  results.sort((a,b)=>mkey(b)-mkey(a));
-  const dmax=Math.max.apply(null,results.map(mkey).concat([0.001]));
+  PAGE_DMAX=Math.max.apply(null,rep.results.map(mkey).concat([0.001]));
   const off=rep.sources.length===1&&rep.sources[0]==="çevrimdışı-yedek";
-  let h="<h1>"+results.length+" "+T("m_results")+" · <span>"+esc(rep.query)+"</span></h1><div id='rmeta'>"
-    +"<button type='button' id='testBtn'>"+T("m_test")+"</button>"
-    +"<span class='modeseg'><button type='button' data-m='klasik' class='"+(MODE==="klasik"?"on":"")+"'>"+T("mode_klasik")+"</button><button type='button' data-m='noral' class='"+(MODE==="noral"?"on":"")+"'>"+T("mode_noral")+"</button></span>"
+  let h="<h2>"+rep.total_results+" "+T("m_results")+" · <span>"+esc(rep.query)+"</span></h2><div id='rmeta'>"
+    +"<button id='testBtn'>"+T("m_test")+"</button>"
+    +"<span class='modeseg'><button data-m='klasik' class='"+(MODE==="klasik"?"on":"")+"'>"+T("mode_klasik")+"</button><button data-m='noral' class='"+(MODE==="noral"?"on":"")+"'>"+T("mode_noral")+"</button></span>"
     +rep.sources.map(s=>"<span class='src'>"+esc(s)+"</span>").join("")
     +"<span>"+rep.candidates+" "+T("m_candidates")+"</span><span>"+rep.elapsed_ms+" ms</span>"
     +"<span class='pill'>"+(rep.depth===1?T("m_deep"):T("m_fast"))+"</span>"
@@ -651,218 +684,135 @@ window.__noralPush=function(rep){
     +"<div class='step done'><b>"+T("p_score")+"</b>"+T("p_score_sub")+"</div>"
     +"<div class='step done'><b>"+T("p_rank")+"</b>"+T("p_rank_sub")+"</div></div>";
   if(off)h+="<div id='offline'>"+T("off_title")+"</div>";
-  h+=results.map((r,i)=>{
-    const w=Math.max(3,Math.round(mkey(r)/dmax*100));
-    return "<div class='card' data-i='"+i+"' style='animation-delay:"+(i*0.05)+"s'><div class='row'><div class='rank'>"+(i+1)+"</div><div style='flex:1;min-width:0'>"
-    +"<h2><a href='#' data-u=\""+esc(r.url)+"\">"+hl(r.title)+"</a></h2>"
-    +"<div class='url'>"+esc(r.url)+"</div><p>"+hl(r.snippet||T("card_nodesc"))+"</p>"
-    +"<div class='scorebar'><i style='width:"+w+"%'></i></div>"
-    +"<div class='detail'><span class='srcchip'>"+esc(r.source)+"</span><span>"+esc(T("card_score"))+" <b>"+mkey(r).toFixed(2)+"</b></span>"
-    +"<span style='color:#c4b5fd'>"+esc(T("card_neural"))+" <b>"+r.detail.neural+"</b></span>"
-    +"<span>"+esc(T("card_classic"))+" <b>"+r.detail.classic_norm+"</b></span>"
-    +"<span>BM25 <b>"+r.detail.bm25+"</b></span><span>"+esc(T("card_cosine"))+" <b>"+r.detail.cosine+"</b></span>"
-    +"<span>"+esc(T("card_auth"))+" <b>"+r.detail.authority+"</b></span>"+(r.detail.mmr_penalty<1?"<span>MMR <b>×"+r.detail.mmr_penalty+"</b></span>":"")
-     +"<span class='actions'><button type='button' class='copybtn pinbtn' data-p='"+i+"' aria-pressed='false' aria-label=\""+esc(T("card_pin_aria").replace("{t}",r.title))+"\">"+T("card_pin")+"</button><button type='button' class='copybtn' data-c='"+i+"'>"+T("card_copy")+"</button><button type='button' class='copybtn' data-b='"+i+"' aria-label=\""+esc(T("card_mark_aria").replace("{t}",r.title))+"\">★</button><button type='button' class='go' data-u=\""+esc(r.url)+"\" data-i='"+i+"'>"+T("card_open")+"</button></span></div>"
-    +"</div></div></div>"}).join("");
+  h+="<div id='cards'>"+rep.results.map((r,i)=>renderCardHtml(r,i,PAGE_DMAX,i)).join("")+"</div><div id='moreWrap'></div>";
   res.innerHTML=h;
-  function syncCardPinUI(){
-    res.querySelectorAll(".card").forEach(c=>{
-      const ci=+c.getAttribute("data-i");
-      const isPinned=(PINNED===ci);
-      c.classList.toggle("pinned",isPinned);
-      const pb=c.querySelector(".pinbtn");
-      if(pb){
-        const r=results[ci];
-        const title=r?r.title:"";
-        pb.setAttribute("aria-pressed",isPinned?"true":"false");
-        pb.textContent=isPinned?T("card_pinned"):T("card_pin");
-        pb.setAttribute("aria-label",(isPinned?T("card_pinned_aria"):T("card_pin_aria")).replace("{t}",title));
-      }
-    });
-  }
-  res.querySelectorAll("[data-u]").forEach(a=>a.onclick=e=>{e.preventDefault();e.stopPropagation();
-    const card=a.closest(".card"), i=card?+card.getAttribute("data-i"):0, r=results[i];
-    if(r)sendClick(r,results.slice(0,i));
-    window.__noralOpen(a.getAttribute("data-u"))});
-  res.querySelectorAll("[data-b]").forEach(b=>b.onclick=e=>{e.stopPropagation();
-    const r=results[+b.getAttribute("data-b")];if(!r||!isSafeHttpUrl(r.url)){blockUnsafeNav();return}
-    const m=getMarks();if(!m.some(k=>k.u===r.url))m.unshift({t:r.title,u:r.url,s:r.source});
-    setMarks(m);renderMarks();try{$("stxt").textContent=T("marked")}catch(_){}});
-  res.querySelectorAll("[data-p]").forEach(b=>b.onclick=e=>{e.stopPropagation();
-    const i=+b.getAttribute("data-p"), r=results[i];
-    if(PINNED===i){PINNED=null}else{PINNED=i;if(r)drawNet(r)}
-    syncCardPinUI()});
-  $("testBtn").onclick=()=>{try{window.ipc.postMessage(JSON.stringify({cmd:"testmode"}))}catch(e){}};
-  res.querySelectorAll("[data-c]").forEach(b=>b.onclick=e=>{e.stopPropagation();
-    const r=results[+b.getAttribute("data-c")];
-    if(r)copyText(r.title+"\n"+r.url+"\n"+(r.snippet||""))});
-  res.querySelectorAll(".modeseg button").forEach(b=>b.onclick=()=>{MODE=b.getAttribute("data-m");
-    try{localStorage.setItem("noral_mode",MODE)}catch(e){}
-    if(LASTREP)window.__noralPush(LASTREP)});
-  res.querySelectorAll(".card").forEach(c=>{const i=+c.getAttribute("data-i");const r=results[i];
-    c.onmouseenter=()=>{if(PINNED==null)drawNet(r)};
-    c.addEventListener("focusin",()=>{if(PINNED==null)drawNet(r)});
-    c.onclick=()=>{PINNED=i;drawNet(r);syncCardPinUI()};
-  });
-  syncCardPinUI();
-  if(results[0]&&PINNED==null)drawNet(results[0]);
+  renderMoreBtn();
+  if(rep.results[0]&&PINNED==null)drawNet(rep.results[0]);
 };
-/* ---- sağ panel: ağı çiz (girdi → gizli2 birleşik izdüşüm + çıkış) ---- */
-const SVG_NS="http://www.w3.org/2000/svg";
-function isNetHidden(){
-  const p=$("neural");
-  return !p||p.classList.contains("hidden");
-}
-function getNetCache(netw,nin,nh){
-  if(NET_CACHE&&NET_CACHE.netw===netw&&NET_CACHE.nin===nin&&NET_CACHE.nh===nh)return NET_CACHE;
-  const H1=netw.w1.length/nin, nk=netw.w2.length/nh;
-  // Birleşik ağırlık: E = w1·w2 (iki katman tek bakışta)
-  let mx1=0.0001;
-  const E=new Float64Array(nin*nh);
-  for(let i=0;i<nin;i++){
-    const iOff=i*H1, eOff=i*nh;
-    for(let j=0;j<nh;j++){
-      let s=0;
-      for(let k=0;k<nk;k++)s+=netw.w1[iOff+k]*netw.w2[k*nh+j];
-      E[eOff+j]=s;
-      const a=Math.abs(s);
-      if(a>mx1)mx1=a;
-    }
+window.__noralPage=function(p){
+  PAGE_LOADING=false;
+  if(!p||!LASTREP||p.search_id!==LASTREP.search_id){renderMoreBtn();return}
+  const box=$("cards");
+  if(!box){renderMoreBtn();return}
+  const items=p.results||[];
+  if(p.offset===0){
+    LASTREP.results=items.slice();
+    LASTREP.offset=0;
+    LASTREP.limit=p.limit||LASTREP.limit||30;
+    LASTREP.total_results=p.total_results!=null?p.total_results:LASTREP.total_results;
+    LASTREP.has_more=!!p.has_more;
+    PAGE_DMAX=Math.max.apply(null,LASTREP.results.map(mkey).concat([0.001]));
+    LAST_HOVER_CARD=-1;
+    box.innerHTML=LASTREP.results.map((r,i)=>renderCardHtml(r,i,PAGE_DMAX,i)).join("");
+    renderMoreBtn();
+    if(LASTREP.results[0]&&PINNED==null)drawNet(LASTREP.results[0]);
+    return;
   }
-  let mx2=0.0001;
-  for(let j=0;j<netw.w3.length;j++){const a=Math.abs(netw.w3[j]);if(a>mx2)mx2=a}
-  const e1Norm=new Float64Array(nin*nh);
-  for(let idx=0;idx<E.length;idx++)e1Norm[idx]=Math.abs(E[idx])/mx1;
-  const e2Norm=new Float64Array(nh);
-  for(let j=0;j<nh;j++)e2Norm[j]=Math.abs(netw.w3[j])/mx2;
-  NET_CACHE={netw,nin,nh,E,mx1,mx2,e1Norm,e2Norm};
-  return NET_CACHE;
-}
-function svgEl(tag,attrs){
-  const el=document.createElementNS(SVG_NS,tag);
-  if(attrs)for(const k in attrs)el.setAttribute(k,attrs[k]);
-  return el;
-}
-function buildNetSvg(nin,nh){
+  if(p.offset!==LASTREP.results.length){renderMoreBtn();return}
+  const startIdx=LASTREP.results.length;
+  for(let k=0;k<items.length;k++)LASTREP.results.push(items[k]);
+  LASTREP.offset=p.offset;
+  LASTREP.has_more=!!p.has_more;
+  if(p.total_results!=null)LASTREP.total_results=p.total_results;
+  if(items.length){
+    box.insertAdjacentHTML("beforeend",items.map((r,k)=>renderCardHtml(r,startIdx+k,PAGE_DMAX,k)).join(""));
+  }
+  renderMoreBtn();
+};
+res.addEventListener("click",e=>{
+  const t=e.target;
+  const link=t.closest("[data-u]");
+  if(link){
+    e.preventDefault();e.stopPropagation();
+    const card=link.closest(".card"), i=card?+card.getAttribute("data-i"):0, r=LASTREP&&LASTREP.results[i];
+    if(r)sendClick(r,LASTREP.results.slice(0,i));
+    window.__noralOpen(link.getAttribute("data-u"));
+    return;
+  }
+  const bm=t.closest("[data-b]");
+  if(bm){
+    e.stopPropagation();
+    const r=LASTREP&&LASTREP.results[+bm.getAttribute("data-b")];if(!r)return;
+    const m=getMarks();if(!m.some(k=>k.u===r.url))m.unshift({t:r.title,u:r.url,s:r.source});
+    setMarks(m);renderMarks();try{$("stxt").textContent=T("marked")}catch(_){}
+    return;
+  }
+  const cp=t.closest("[data-c]");
+  if(cp){
+    e.stopPropagation();
+    const r=LASTREP&&LASTREP.results[+cp.getAttribute("data-c")];
+    if(r)copyText(r.title+"\n"+r.url+"\n"+(r.snippet||""));
+    return;
+  }
+  if(t.closest("#testBtn")){
+    if(window.__inTest){if(LASTREP)window.__noralPush(LASTREP);return}
+    try{window.ipc.postMessage(JSON.stringify({cmd:"testmode",net_version:NETW?NETW.version:null}))}catch(_){}
+    return;
+  }
+  if(t.closest("#loadMore")){loadMorePage();return}
+  const mb=t.closest("#rmeta .modeseg button[data-m]");
+  if(mb){switchRankMode(mb.getAttribute("data-m"));return}
+  const card=t.closest(".card");
+  if(card&&LASTREP){
+    const i=+card.getAttribute("data-i"), r=LASTREP.results[i];
+    if(r){PINNED=i;drawNet(r)}
+  }
+});
+res.addEventListener("mouseover",e=>{
+  if(PINNED!=null||!LASTREP)return;
+  const card=e.target.closest(".card");
+  if(!card)return;
+  const i=+card.getAttribute("data-i");
+  if(i===LAST_HOVER_CARD)return;
+  LAST_HOVER_CARD=i;
+  const r=LASTREP.results[i];
+  if(r)drawNet(r);
+});
+res.addEventListener("scroll",()=>{
+  if(S.view!=="research"||window.__inTest||!LASTREP||!LASTREP.has_more||PAGE_LOADING)return;
+  if(res.scrollTop+res.clientHeight>=res.scrollHeight-240)loadMorePage();
+});
+/* ---- sağ panel: ağı çiz (girdi → gizli2 ön-izdüşüm + çıkış) ---- */
+function drawNet(r){
+  if(!NETW||!NETW.e||!NETW.w3||!r)return;
+  LASTNET=r;
+  const fn=T("featn");
+  const nin=r.feats.length, nh=r.hidden.length;
   const rowH=Math.max(14,Math.min(36,640/Math.max(nin,nh)));
   const W=296,H=110+Math.max(nin,nh)*rowH;
   const X0=60,X1=172,X2=266;
   const span=H-90, y0=i=>45+i*(nin>1?span/(nin-1):0), y1=h=>45+h*(nh>1?span/(nh-1):0), yo=H/2;
-  const svg=svgEl("svg",{viewBox:"0 0 "+W+" "+H});
-  const defs=svgEl("defs");
-  const grad=svgEl("linearGradient",{id:"ng",x1:"0",y1:"0",x2:"1",y2:"1"});
-  grad.appendChild(svgEl("stop",{"stop-color":"#8b5cf6"}));
-  grad.appendChild(svgEl("stop",{offset:"1","stop-color":"#22d3ee"}));
-  defs.appendChild(grad);
-  svg.appendChild(defs);
-  const e1Lines=new Array(nin*nh);
-  for(let i=0;i<nin;i++){
-    const yi=String(y0(i));
-    for(let j=0;j<nh;j++){
-      const ln=svgEl("line",{x1:String(X0),y1:yi,x2:String(X1),y2:String(y1(j))});
-      e1Lines[i*nh+j]=ln;
-      svg.appendChild(ln);
-    }
-  }
-  const e2Lines=new Array(nh);
-  const yoStr=String(yo);
-  for(let j=0;j<nh;j++){
-    const ln=svgEl("line",{x1:String(X1),y1:String(y1(j)),x2:String(X2),y2:yoStr});
-    e2Lines[j]=ln;
-    svg.appendChild(ln);
-  }
-  const inCircles=new Array(nin),inLabels=new Array(nin),inVals=new Array(nin);
-  for(let i=0;i<nin;i++){
-    const yi=y0(i);
-    const c=svgEl("circle",{cx:String(X0),cy:String(yi),fill:"#8b5cf6"});
-    const lbl=svgEl("text",{x:String(X0-16),y:String(yi+3.5),fill:"#8b96ab","font-size":"8.5","text-anchor":"end"});
-    const val=svgEl("text",{x:String(X0+14),y:String(yi+3.5),fill:"#e9eff8","font-size":"8.5"});
-    const lblTxt=document.createTextNode(""),valTxt=document.createTextNode("");
-    lbl.appendChild(lblTxt);val.appendChild(valTxt);
-    inCircles[i]=c;inLabels[i]=lblTxt;inVals[i]=valTxt;
-    svg.appendChild(c);svg.appendChild(lbl);svg.appendChild(val);
-  }
-  const hidCircles=new Array(nh);
-  for(let j=0;j<nh;j++){
-    const c=svgEl("circle",{cx:String(X1),cy:String(y1(j)),fill:"#22d3ee"});
-    hidCircles[j]=c;
-    svg.appendChild(c);
-  }
-  const outCircle=svgEl("circle",{cx:String(X2),cy:yoStr,fill:"url(#ng)"});
-  const outValEl=svgEl("text",{x:String(X2),y:String(yo+32),fill:"#e9eff8","font-size":"13","font-weight":"800","text-anchor":"middle"});
-  const outLabelEl=svgEl("text",{x:String(X2),y:String(yo+46),fill:"#8b96ab","font-size":"9","text-anchor":"middle"});
-  const outVal=document.createTextNode(""),outLabel=document.createTextNode("");
-  outValEl.appendChild(outVal);outLabelEl.appendChild(outLabel);
-  svg.appendChild(outCircle);svg.appendChild(outValEl);svg.appendChild(outLabelEl);
-  $("netsvg").replaceChildren(svg);
-  return {svg,nin,nh,e1Lines,e2Lines,inCircles,inLabels,inVals,hidCircles,outCircle,outVal,outLabel,netw:null,lang:null,res:null};
-}
-function drawNet(r){
-  if(!NETW||!r)return;
-  LASTNET=r;
-  if(isNetHidden()){NET_DIRTY=true;return}
-  const nin=r.feats.length, nh=r.hidden.length;
-  const cache=getNetCache(NETW,nin,nh);
-  const hostEl=$("netsvg");
-  let needWeights=false,needLabels=false,needValues=false;
-  if(!NET_SVG||NET_SVG.nin!==nin||NET_SVG.nh!==nh||NET_SVG.svg.parentNode!==hostEl){
-    NET_SVG=buildNetSvg(nin,nh);
-    needWeights=true;needLabels=true;needValues=true;
-  }
-  if(needWeights||NET_SVG.netw!==NETW){
-    const E=cache.E, e1Norm=cache.e1Norm, e2Norm=cache.e2Norm;
-    for(let idx=0;idx<NET_SVG.e1Lines.length;idx++){
-      const ln=NET_SVG.e1Lines[idx];
-      ln.setAttribute("stroke",E[idx]>0?"#8b5cf6":"#22d3ee");
-      ln.setAttribute("stroke-width",(0.5+2.2*e1Norm[idx]).toFixed(2));
-    }
-    for(let j=0;j<nh;j++){
-      const ln=NET_SVG.e2Lines[j];
-      ln.setAttribute("stroke",NETW.w3[j]>0?"#8b5cf6":"#22d3ee");
-      ln.setAttribute("stroke-width",(0.5+2.2*e2Norm[j]).toFixed(2));
-    }
-    NET_SVG.netw=NETW;
-    needValues=true;
-  }
-  if(needLabels||NET_SVG.lang!==LANG){
-    const fn=T("featn");
-    for(let i=0;i<nin;i++){
-      NET_SVG.inLabels[i].data=(Array.isArray(fn)&&fn[i])||("g"+i);
-    }
-    NET_SVG.outLabel.data=T("net_score");
-    NET_SVG.lang=LANG;
-  }
-  if(needValues||NET_SVG.res!==r){
-    const e1Norm=cache.e1Norm, e2Norm=cache.e2Norm;
-    for(let i=0;i<nin;i++){
-      const a=r.feats[i], base=i*nh;
-      for(let j=0;j<nh;j++){
-        NET_SVG.e1Lines[base+j].setAttribute("opacity",(0.06+0.55*a*e1Norm[base+j]).toFixed(2));
-      }
-      NET_SVG.inCircles[i].setAttribute("r",(7+4*a).toFixed(1));
-      NET_SVG.inCircles[i].setAttribute("opacity",(0.3+0.7*a).toFixed(2));
-      NET_SVG.inVals[i].data=a.toFixed(2);
-    }
-    for(let j=0;j<nh;j++){
-      const a=(r.hidden[j]+1)/2;
-      NET_SVG.e2Lines[j].setAttribute("opacity",(0.06+0.6*a*e2Norm[j]).toFixed(2));
-      NET_SVG.hidCircles[j].setAttribute("r",(5.5+4*a).toFixed(1));
-      NET_SVG.hidCircles[j].setAttribute("opacity",(0.25+0.75*a).toFixed(2));
-    }
-    const o=r.detail.neural;
-    NET_SVG.outCircle.setAttribute("r",(10+6*o).toFixed(1));
-    NET_SVG.outVal.data=o.toFixed(2);
-    $("netsel").textContent="→ "+r.title.slice(0,60);
-    $("netsel").dataset.live="1";
-    NET_SVG.res=r;
-  }
-  NET_DIRTY=false;
+  // Ön-izdüşümlü ağırlık: NETW.e[i*nh+j] = (w1·w2)[i][j]
+  let mx1=0.0001;
+  for(let idx=0;idx<nin*nh;idx++)mx1=Math.max(mx1,Math.abs(NETW.e[idx]));
+  let mx2=0.0001;NETW.w3.forEach(w=>{mx2=Math.max(mx2,Math.abs(w))});
+  let s="";
+  for(let i=0;i<nin;i++)for(let j=0;j<nh;j++){const w=NETW.e[i*nh+j];
+    s+="<line x1='"+X0+"' y1='"+y0(i)+"' x2='"+X1+"' y2='"+y1(j)+"' stroke='"+(w>0?"#8b5cf6":"#22d3ee")
+      +"' stroke-width='"+(0.5+2.2*Math.abs(w)/mx1).toFixed(2)+"' opacity='"+(0.06+0.55*r.feats[i]*Math.abs(w)/mx1).toFixed(2)+"'/>"}
+  for(let j=0;j<nh;j++){const w=NETW.w3[j],a=(r.hidden[j]+1)/2;
+    s+="<line x1='"+X1+"' y1='"+y1(j)+"' x2='"+X2+"' y2='"+yo+"' stroke='"+(w>0?"#8b5cf6":"#22d3ee")
+      +"' stroke-width='"+(0.5+2.2*Math.abs(w)/mx2).toFixed(2)+"' opacity='"+(0.06+0.6*a*Math.abs(w)/mx2).toFixed(2)+"'/>"}
+  for(let i=0;i<nin;i++){const a=r.feats[i];
+    s+="<circle cx='"+X0+"' cy='"+y0(i)+"' r='"+(7+4*a).toFixed(1)+"' fill='#8b5cf6' opacity='"+(0.3+0.7*a).toFixed(2)+"'/>"
+      +"<text x='"+(X0-16)+"' y='"+(y0(i)+3.5)+"' fill='#8b96ab' font-size='8.5' text-anchor='end'>"+esc((Array.isArray(fn)&&fn[i])||("g"+i))+"</text>"
+      +"<text x='"+(X0+14)+"' y='"+(y0(i)+3.5)+"' fill='#e9eff8' font-size='8.5'>"+a.toFixed(2)+"</text>"}
+  for(let j=0;j<nh;j++){const a=(r.hidden[j]+1)/2;
+    s+="<circle cx='"+X1+"' cy='"+y1(j)+"' r='"+(5.5+4*a).toFixed(1)+"' fill='#22d3ee' opacity='"+(0.25+0.75*a).toFixed(2)+"'/>"}
+  const o=r.detail.neural;
+  s+="<circle cx='"+X2+"' cy='"+yo+"' r='"+(10+6*o).toFixed(1)+"' fill='url(#ng)'/>"
+    +"<text x='"+X2+"' y='"+(yo+32)+"' fill='#e9eff8' font-size='13' font-weight='800' text-anchor='middle'>"+o.toFixed(2)+"</text>"
+    +"<text x='"+X2+"' y='"+(yo+46)+"' fill='#8b96ab' font-size='9' text-anchor='middle'>"+esc(T("net_score"))+"</text>";
+  $("netsvg").innerHTML="<svg viewBox='0 0 "+W+" "+H+"'><defs><linearGradient id='ng' x1='0' y1='0' x2='1' y2='1'>"
+    +"<stop stop-color='#8b5cf6'/><stop offset='1' stop-color='#22d3ee'/></linearGradient></defs>"+s+"</svg>";
+  $("netsel").textContent="→ "+r.title.slice(0,60);
+  $("netsel").dataset.live="1";
 }
 /* ---- test modu ---- */
 window.__noralTest=function(d){
   if(!d||!d.probes){return}
   window.__inTest=true;window.__lastTest=d;
-  NETW=d.net||NETW;
+  if(d.net){NETW=d.net;renderNetArch()}
   const tr=d.training||{};
   const trAttr=LANG!=="tr"?" lang='tr'":"";
   let h="<h2>"+T("test_h")+" · <span>"+esc(d.arch||"")+"</span></h2><div id='rmeta'>"
@@ -871,7 +821,7 @@ window.__noralTest=function(d){
     +"<span class='pill'>"+esc(T("test_train"))+": "+(tr.base_pairs||"?")+" "+esc(T("test_pairs"))+" × "+(tr.base_epochs||"?")+" "+esc(T("test_epochs"))+"</span>"
     +"<span class='pill'>model v"+(tr.version||"?")+" · "+(tr.clicks||0)+" "+T("st_clicks")+"</span>"
     +"<span class='pill'>"+esc(T("test_probe_pill"))+" "+(tr.passed||"?")+"/"+d.probes.length+"</span>"
-    +"<button id='testBtn' onclick='window.__noralPush(LASTREP)'>"+T("test_back")+"</button></div>"
+    +"<button id='testBtn'>"+T("test_back")+"</button></div>"
     +"<p style='color:var(--dim);font-size:13px;max-width:640px'>"+T("test_p1")+"</p>"
     +"<div class='ptable-wrap'><table class='ptable'><thead><tr><th scope='col'>"+esc(T("th_probe"))+"</th><th scope='col'>"+esc(T("th_inputs"))+"</th><th scope='col'>"+esc(T("th_output"))+"</th><th scope='col'>"+esc(T("th_expect"))+"</th><th scope='col'>"+esc(T("test_status"))+"</th></tr></thead><tbody>"
     +d.probes.map(p=>"<tr><td"+trAttr+"><b>"+esc(p.name)+"</b></td><td style='font-variant-numeric:tabular-nums'>["+p.feats.map(f=>f.toFixed(2)).join(", ")+"]</td>"
@@ -1113,12 +1063,7 @@ gate_ph:"nvapi-...",gate_go:"Kaydet ve başla",gate_skip:"şimdilik atla",
 neural_h:"NÖRAL <span>AĞ</span> · CANLI",neural_leg:"<i style=\"background:#8b5cf6\"></i>pozitif ağırlık &nbsp;<i style=\"background:#22d3ee\"></i>negatif ağırlık<br>parlaklık = aktivasyon · kalınlık = |ağırlık| · bu bir LLM değil, sıralayıcı MLP",
 neural_sel:"Sonucun üstüne gel — aktivasyonları gör.",net_unpin:"Sabitlemeyi kaldır",net_params:"parametre",net_score:"nöral skor",
 featn:["BM25","Kosinüs","Otorite","Başlık","Kısalık","Snip","Sayfa","Derin","Tam","Soyad","Tümü","Nick"],
-copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi",blocked_scheme:"engellendi: güvensiz şema",
-tab_close_aria:"{t} sekmesini kapat",
-mark_open_aria:"Yer imini aç: {t}",mark_del:"Yer imini sil",mark_del_aria:"Yer imini sil: {t}",
-recent_label:"Son aramalar",recent_run_aria:"Son aramayı çalıştır: {q}",
-card_pin:"Sabitle",card_pinned:"Sabitlendi",card_pin_aria:"Sabitle: {t}",card_pinned_aria:"Sabitlendi: {t}",card_mark_aria:"Yer imlerine ekle: {t}",
-keysvc_aria:"API servisi",gatekey_aria:"NIM API anahtarı"},
+copied:"panoya kopyalandı",marked:"imlere eklendi ★",unmarked:"im silindi",load_more:"Daha fazla yükle",loading_more:"Yükleniyor…"},
 en:{brand_sub:"research browser",tabhead:"TABS",newtab:"+ New tab",tab_new:"New tab",tab_new_sub:"new tab",tab_close:"Close",marks:"BOOKMARKS",mark_empty:"no bookmarks yet — add with ★ on cards",
 keysave:"Save",key_ph:"API key",key_check:"checking keys…",key_saving:"saving…",key_on:"on",key_off:"all off — key required",key_saved:"saved",
 t_side:"Toggle sidebar",t_back:"Back",t_fwd:"Forward",t_rel:"Reload",t_home:"Home",t_split:"Split view (Ctrl+\\)",t_deep:"Crawl depth",t_apx:"Apinex web index",addr_ph:"URL or research query — Enter",
@@ -1148,12 +1093,7 @@ gate_ph:"nvapi-...",gate_go:"Save and start",gate_skip:"skip for now",
 neural_h:"NEURAL <span>NET</span> · LIVE",neural_leg:"<i style=\"background:#8b5cf6\"></i>positive weight &nbsp;<i style=\"background:#22d3ee\"></i>negative weight<br>brightness = activation · width = |weight| · not an LLM, a ranking MLP",
 neural_sel:"Hover a result — see activations.",net_unpin:"Unpin",net_params:"parameters",net_score:"neural score",
 featn:["BM25","Cosine","Authority","Title","Length","Snip","Page","Deep","Exact","Surname","All","Nick"],
-copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed",blocked_scheme:"blocked: unsafe URL scheme",
-tab_close_aria:"Close {t} tab",
-mark_open_aria:"Open bookmark: {t}",mark_del:"Remove bookmark",mark_del_aria:"Remove bookmark: {t}",
-recent_label:"Recent searches",recent_run_aria:"Run recent search: {q}",
-card_pin:"Pin",card_pinned:"Pinned",card_pin_aria:"Pin: {t}",card_pinned_aria:"Pinned: {t}",card_mark_aria:"Bookmark result: {t}",
-keysvc_aria:"API provider",gatekey_aria:"NIM API key"}};
+copied:"copied to clipboard",marked:"bookmarked ★",unmarked:"bookmark removed",load_more:"Load more",loading_more:"Loading…"}};
 let LANG="tr";
 try{const l=localStorage.getItem("noral_lang");
   if(l==="tr"||l==="en")LANG=l;

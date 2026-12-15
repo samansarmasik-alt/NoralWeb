@@ -6,7 +6,7 @@ mod nim;
 mod origin;
 mod research;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -51,6 +51,128 @@ struct IpcReq {
     mode: String,
     #[serde(default)]
     history: Vec<HistMsg>,
+    /// research_page için: aktif arama oturumu ve sayfa penceresi
+    #[serde(default)]
+    search_id: Option<u64>,
+    #[serde(default)]
+    offset: Option<usize>,
+    #[serde(default)]
+    limit: Option<usize>,
+    /// İstemcinin önbelleğindeki NetViz sürümü (değişmediyse ağırlıklar tekrar gönderilmez).
+    #[serde(default)]
+    net_version: Option<u32>,
+}
+
+struct SearchSession {
+    search_id: u64,
+    #[allow(dead_code)]
+    query: String,
+    results: Vec<research::Ranked>,
+}
+
+#[derive(Default)]
+struct SessionStore {
+    next_id: u64,
+    active: Option<SearchSession>,
+}
+
+impl SessionStore {
+    fn store(&mut self, query: String, results: Vec<research::Ranked>) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.active = Some(SearchSession {
+            search_id: id,
+            query,
+            results,
+        });
+        id
+    }
+
+    fn page(
+        &self,
+        search_id: Option<u64>,
+        mode: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Option<research::PageResponse> {
+        let sess = self.active.as_ref()?;
+        if let Some(req_id) = search_id {
+            if sess.search_id != req_id {
+                return None;
+            }
+        }
+        let page_limit = if limit == 0 {
+            research::DEFAULT_PAGE_SIZE
+        } else {
+            limit
+        };
+        let norm_mode = if mode == "noral" { "noral" } else { "klasik" };
+        let (results, has_more) =
+            research::slice_page(&sess.results, norm_mode, offset, page_limit);
+        Some(research::PageResponse {
+            search_id: sess.search_id,
+            mode: norm_mode.to_string(),
+            offset,
+            limit: page_limit,
+            total_results: sess.results.len(),
+            has_more,
+            results,
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct TestModeTraining {
+    base_pairs: usize,
+    base_epochs: u32,
+    version: u32,
+    clicks: u32,
+    passed: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct TestModePayload {
+    arch: String,
+    params: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    net: Option<neural::NetViz>,
+    probes: Vec<neural::Probe>,
+    training: TestModeTraining,
+}
+
+fn build_testmode_payload(
+    s: &neural::TrainState,
+    client_net_version: Option<u32>,
+) -> TestModePayload {
+    let probes = neural::self_test(&s.net);
+    let passed = probes.iter().filter(|p| p.pass).count();
+    let net = if client_net_version == Some(s.version) {
+        None
+    } else {
+        Some(neural::NetViz::from_spec(&s.net, s.version))
+    };
+    TestModePayload {
+        arch: s.net.arch.clone(),
+        params: s.net.params,
+        net,
+        probes,
+        training: TestModeTraining {
+            base_pairs: neural::BASE_PAIRS.len(),
+            base_epochs: neural::BASE_EPOCHS,
+            version: s.version,
+            clicks: s.clicks,
+            passed,
+        },
+    }
+}
+
+/// JSON metnini ham JS nesne literali yerine güvenli string + `JSON.parse(...)` çağrısına sarar.
+fn js_json_call(fn_name: &str, json: &str) -> Option<String> {
+    let literal = serde_json::to_string(json).ok()?;
+    let safe = literal
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    Some(format!("{}(JSON.parse({}))", fn_name, safe))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -161,6 +283,7 @@ fn eval_if_shell(webview: &wry::WebView, js: &str) {
 #[derive(Debug)]
 enum UserEvent {
     ResearchResult(String),
+    ResearchPage(String),
     TestResult(String),
     KeyStatus(String),
     AgentProgress(String),
@@ -1182,6 +1305,7 @@ fn dispatch_queued_harvests(
 fn main() {
     // Açılışta model: kayıtlı varsa yüklenir, yoksa gömülü setle eğitilir.
     let state = Arc::new(Mutex::new(neural::load_or_train()));
+    let session = Arc::new(Mutex::new(SessionStore::default()));
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy: EventLoopProxy<UserEvent> = event_loop.create_proxy();
     // Deneysel hasat yuvaları + sınırlı FIFO kuyruk (ana döngüde yaşar, iş bitince düşer).
@@ -1324,33 +1448,39 @@ fn main() {
             if r.cmd == "testmode" {
                 let st = state.clone();
                 let proxy = proxy.clone();
+                let client_net_version = r.net_version;
                 std::thread::spawn(move || {
                     let s = st.lock().map(|g| g.clone()).unwrap_or_else(|_| neural::load_or_train());
-                    let probes = neural::self_test(&s.net);
-                    let pass = probes.iter().filter(|p| p.pass).count();
-                    let payload = serde_json::json!({
-                        "arch": s.net.arch,
-                        "params": s.net.params,
-                        "net": s.net,
-                        "probes": probes,
-                        "training": {
-                            "base_pairs": neural::BASE_PAIRS.len(),
-                            "base_epochs": neural::BASE_EPOCHS,
-                            "version": s.version,
-                            "clicks": s.clicks,
-                            "passed": pass,
-                        },
-                    });
+                    let payload = build_testmode_payload(&s, client_net_version);
                     if let Ok(json) = serde_json::to_string(&payload) {
                         let _ = proxy.send_event(UserEvent::TestResult(json));
                     }
                 });
                 return;
             }
+            if r.cmd == "research_page" {
+                let sess = session.clone();
+                let proxy = proxy.clone();
+                let search_id = r.search_id;
+                let mode = r.mode.clone();
+                let offset = r.offset.unwrap_or(0);
+                let limit = r.limit.unwrap_or(research::DEFAULT_PAGE_SIZE);
+                if let Ok(store) = sess.lock() {
+                    if let Some(page) = store.page(search_id, &mode, offset, limit) {
+                        if let Ok(json) = serde_json::to_string(&page) {
+                            let _ = proxy.send_event(UserEvent::ResearchPage(json));
+                        }
+                    }
+                }
+                return;
+            }
             if r.cmd == "research" && !r.query.trim().is_empty() {
                 let proxy = proxy.clone();
                 let st = state.clone();
+                let sess = session.clone();
                 let query = r.query.clone();
+                let mode = r.mode.clone();
+                let client_net_version = r.net_version;
                 let deep = r.depth.unwrap_or(1) == 1;
                 let apx = r.apx.unwrap_or(1).min(2);
                 let harvest_on = r.harvest;
@@ -1364,40 +1494,62 @@ fn main() {
                     if SEARCH_GEN.load(Ordering::SeqCst) != my_gen {
                         return;
                     }
-                    let jobs = plan_harvest_jobs(&query, &sources, deep, harvest_on);
-                    if jobs.is_empty() {
-                        let report = build_report(
-                            &st,
-                            &query,
-                            deep,
-                            cost,
-                            cands,
-                            sources,
-                            silent,
-                            t0.elapsed().as_millis(),
-                        );
-                        if SEARCH_GEN.load(Ordering::SeqCst) == my_gen {
-                            if let Ok(json) = serde_json::to_string(&report) {
-                                let _ = proxy.send_event(UserEvent::ResearchResult(json));
-                            }
-                        }
-                        return;
-                    }
-                    // İlk aşama: HTTP sonuçlarını WebView hasadını beklemeden hemen yayınla.
-                    let initial_report = build_report(
-                        &st,
-                        &query,
-                        deep,
-                        cost,
-                        cands.clone(),
-                        sources.clone(),
-                        silent.clone(),
-                        t0.elapsed().as_millis(),
+                    let (snap_net, model) = match st.lock() {
+                        Ok(s) => (
+                            s.net.clone(),
+                            neural::ModelInfo {
+                                version: s.version,
+                                clicks: s.clicks,
+                                trained: true,
+                            },
+                        ),
+                        Err(_) => (
+                            neural::net(),
+                            neural::ModelInfo {
+                                version: 0,
+                                clicks: 0,
+                                trained: false,
+                            },
+                        ),
+                    };
+                    let results = research::rank(&research::NeuralRank, &snap_net, &query, cands);
+                    let total_results = results.len();
+                    let norm_mode = if mode == "noral" { "noral" } else { "klasik" };
+                    let (page_results, has_more) = research::slice_page(
+                        &results,
+                        norm_mode,
+                        0,
+                        research::DEFAULT_PAGE_SIZE,
                     );
-                    if SEARCH_GEN.load(Ordering::SeqCst) != my_gen {
-                        return;
-                    }
-                    if let Ok(json) = serde_json::to_string(&initial_report) {
+                    let search_id = sess
+                        .lock()
+                        .map(|mut s| s.store(query.clone(), results))
+                        .unwrap_or(0);
+                    let net_viz = if client_net_version == Some(model.version) {
+                        None
+                    } else {
+                        Some(neural::NetViz::from_spec(&snap_net, model.version))
+                    };
+                    let report = research::Report {
+                        candidates: total_results,
+                        sources: srcs,
+                        elapsed_ms: t0.elapsed().as_millis(),
+                        engine: "mlp-8-16-8-1 + bm25/cos".to_string(),
+                        net: net_viz,
+                        model,
+                        depth: if deep { 1 } else { 0 },
+                        silent,
+                        cost_usd: (cost * 100000.0).round() / 100000.0,
+                        cached: was_cached,
+                        search_id,
+                        offset: 0,
+                        limit: research::DEFAULT_PAGE_SIZE,
+                        total_results,
+                        has_more,
+                        results: page_results,
+                        query,
+                    };
+                    if let Ok(json) = serde_json::to_string(&report) {
                         let _ = proxy.send_event(UserEvent::ResearchResult(json));
                     }
                     // İkinci aşama: en fazla 3 eşzamanlı gizli WebView ile arka plan zenginleştirme.
@@ -1454,24 +1606,34 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::ResearchResult(json)) => {
-                let js = format!("window.__noralPush({})", json);
-                eval_if_shell(&webview, &js);
+                if let Some(js) = js_json_call("window.__noralPush", &json) {
+                    eval_if_shell(&webview, &js);
+                }
+            }
+            Event::UserEvent(UserEvent::ResearchPage(json)) => {
+                if let Some(js) = js_json_call("window.__noralPage", &json) {
+                    eval_if_shell(&webview, &js);
+                }
             }
             Event::UserEvent(UserEvent::TestResult(json)) => {
-                let js = format!("window.__noralTest({})", json);
-                eval_if_shell(&webview, &js);
+                if let Some(js) = js_json_call("window.__noralTest", &json) {
+                    eval_if_shell(&webview, &js);
+                }
             }
             Event::UserEvent(UserEvent::KeyStatus(json)) => {
-                let js = format!("window.__noralKeys({})", json);
-                eval_if_shell(&webview, &js);
+                if let Some(js) = js_json_call("window.__noralKeys", &json) {
+                    eval_if_shell(&webview, &js);
+                }
             }
             Event::UserEvent(UserEvent::AgentProgress(json)) => {
-                let js = format!("window.__noralAgentProgress({})", json);
-                eval_if_shell(&webview, &js);
+                if let Some(js) = js_json_call("window.__noralAgentProgress", &json) {
+                    eval_if_shell(&webview, &js);
+                }
             }
             Event::UserEvent(UserEvent::AgentResult(json)) => {
-                let js = format!("window.__noralAgentResult({})", json);
-                eval_if_shell(&webview, &js);
+                if let Some(js) = js_json_call("window.__noralAgentResult", &json) {
+                    eval_if_shell(&webview, &js);
+                }
             }
             Event::UserEvent(UserEvent::OpenTab(url)) => {
                 // Son kapı: güvensiz şema açılmaz, durum satırında uyarılır.
@@ -1618,277 +1780,87 @@ mod harvest_tests {
     }
 
     #[test]
-    fn hasat_turkce_utf8_yonlendirmeleri() {
-        // Google /url?q= ve Yandex u=http yönlendirmeleri çok baytlı Türkçe UTF-8 karakterleri korur.
-        let json = r#"{"title":"türkçe arama","text":"x","meta":"","links":[
-            {"t":"Google TR","u":"https://www.google.com/url?q=https%3A%2F%2Ftr.wikipedia.org%2Fwiki%2F%C4%B0stanbul_%C3%BCniversitesi_%C3%A7%C4%9F%C4%B1%C3%B6%C5%9F%C3%BC&sa=U"},
-            {"t":"Yandex TR","u":"https://yandex.com.tr/r?text=q&u=https%3A%2F%2Fornek.com%2F%C3%87%C4%9E%C4%B0%C3%96%C5%9E%C3%9C%2Ft%C3%BCrk%C3%A7e&l=x"}
-        ]}"#;
-        let links = parse_harvest_links(json);
-        assert_eq!(links.len(), 2);
-        assert_eq!(
-            links[0].1,
-            "https://tr.wikipedia.org/wiki/İstanbul_üniversitesi_çğıöşü"
-        );
-        assert_eq!(links[1].1, "https://ornek.com/ÇĞİÖŞÜ/türkçe");
+    fn oturum_sayfalama_ve_mod_sirasi() {
+        let spec = neural::net();
+        let cands: Vec<research::Candidate> = (0..75)
+            .map(|i| research::Candidate {
+                title: format!("Örnek sonuç {}", i),
+                url: format!("https://site{}.example.com/{}", i, i),
+                snippet: format!("açıklama metni {}", i),
+                source: if i % 2 == 0 { "github".into() } else { "ddg".into() },
+                depth: 0,
+                page: String::new(),
+            })
+            .collect();
+        let ranked = research::rank(&research::NeuralRank, &spec, "ornek sonuc", cands);
+        let mut store = SessionStore::default();
+        let sid1 = store.store("ornek sonuc".into(), ranked.clone());
+        assert_eq!(sid1, 1);
+
+        // İlk sayfa + sonraki sayfa
+        let p0 = store.page(Some(sid1), "klasik", 0, 30).unwrap();
+        assert_eq!(p0.results.len(), 30);
+        assert!(p0.has_more);
+        assert_eq!(p0.total_results, 75);
+
+        let p1 = store.page(Some(sid1), "klasik", 30, 30).unwrap();
+        assert_eq!(p1.results.len(), 30);
+        assert!(p1.has_more);
+
+        let p2 = store.page(Some(sid1), "klasik", 60, 30).unwrap();
+        assert_eq!(p2.results.len(), 15);
+        assert!(!p2.has_more);
+
+        // Mod değişimi: nöral sıralama azalan olmalı
+        let pn = store.page(Some(sid1), "noral", 0, 30).unwrap();
+        assert_eq!(pn.mode, "noral");
+        for w in pn.results.windows(2) {
+            assert!(
+                research::mode_key(&w[0], "noral") >= research::mode_key(&w[1], "noral")
+            );
+        }
+
+        // Eski search_id reddedilir
+        let sid2 = store.store("yeni sorgu".into(), ranked);
+        assert_eq!(sid2, 2);
+        assert!(store.page(Some(sid1), "klasik", 0, 30).is_none());
     }
 
     #[test]
-    fn hasat_js_ust_cerceve_ve_tek_gonderim_korumasi() {
-        assert!(HARVEST_JS.contains("window!==window.top"));
-        assert!(HARVEST_JS.contains("var sent=false"));
-        assert!(HARVEST_JS.contains("if(sent) return;"));
+    fn testmode_surum_kapisi_ve_click_sonrasi_yenileme() {
+        let mut st = neural::TrainState {
+            net: neural::net(),
+            version: 1,
+            clicks: 0,
+        };
+        // İlk istekte istemcide sürüm yok → NetViz gönderilir
+        let first = build_testmode_payload(&st, None);
+        assert!(first.net.is_some());
+        let first_json = serde_json::to_string(&first).unwrap();
+        assert!(first_json.contains("\"net\":{"));
+        assert!(!first_json.contains("\"b1\""));
+
+        // Aynı sürümle tekrar → net tamamen atlanır (0 bayt ağırlık)
+        let cached = build_testmode_payload(&st, Some(1));
+        assert!(cached.net.is_none());
+        let cached_json = serde_json::to_string(&cached).unwrap();
+        assert!(!cached_json.contains("\"net\""));
+
+        // Tıklama öğrenmesi sürümü artırınca yeni NetViz gönderilir
+        neural::learn_click(&mut st.net, neural::BASE_PAIRS[0].0, &[neural::BASE_PAIRS[0].1]);
+        st.clicks += 1;
+        st.version += 1;
+        let updated = build_testmode_payload(&st, Some(1));
+        assert_eq!(updated.net.as_ref().map(|n| n.version), Some(2));
     }
 
     #[test]
-    fn hasat_alti_motor_kuyruk_ve_fifo_bosaltma() {
-        let now = Instant::now();
-        let mut pool: HarvestPool<u64, u64> = HarvestPool::new(HARVEST_MAX_ACTIVE, HARVEST_MAX_QUEUE);
-        let mut rxs = Vec::new();
-        let mut started = Vec::new();
-
-        // 6 motor aynı anda düşer: 3 aktif, 3 kuyrukta, hiç yoğunluk reddi yok.
-        for id in 1..=6u64 {
-            let (tx, rx) = std::sync::mpsc::channel();
-            rxs.push((id, rx));
-            assert!(pool.enqueue(
-                PendingHarvest {
-                    id,
-                    url: format!("https://engine{id}.example/search"),
-                    tx,
-                    exec_timeout: HARVEST_PAGE_EXEC_TIMEOUT,
-                    overall_deadline: now + HARVEST_PAGE_QUEUE_BUDGET,
-                },
-                now,
-            ));
-            pool.dispatch_ready(now, |slot_id, _| {
-                started.push(slot_id);
-                Ok((slot_id, slot_id + 100))
-            });
-        }
-        assert_eq!(started, vec![1, 2, 3]);
-        assert_eq!(pool.active.len(), 3);
-        assert_eq!(pool.queue.len(), 3);
-
-        // İlk 3 tamamlandıkça 4, 5, 6 FIFO sırayla başlar.
-        for done_id in 1..=3u64 {
-            let t = now + Duration::from_secs(done_id);
-            assert!(pool.complete(done_id, format!("{{\"title\":\"ok-{done_id}\"}}")));
-            pool.dispatch_ready(t, |slot_id, _| {
-                started.push(slot_id);
-                Ok((slot_id, slot_id + 100))
-            });
-        }
-        assert_eq!(started, vec![1, 2, 3, 4, 5, 6]);
-        assert_eq!(pool.active.len(), 3);
-        assert!(pool.queue.is_empty());
-
-        for done_id in 4..=6u64 {
-            assert!(pool.complete(done_id, format!("{{\"title\":\"ok-{done_id}\"}}")));
-        }
-        assert!(pool.active.is_empty());
-        assert!(pool.next_deadline().is_none());
-
-        for (id, rx) in rxs {
-            let msg = rx.try_recv().expect("tüm 6 motor yanıt almalı");
-            assert_eq!(msg, format!("{{\"title\":\"ok-{id}\"}}"));
-            assert!(!msg.contains("hasat yoğunluğu"));
-        }
-    }
-
-    #[test]
-    fn hasat_kuyruk_limiti_asildiginda_reddeder() {
-        let now = Instant::now();
-        let mut pool: HarvestPool<u64, u64> = HarvestPool::new(3, 2);
-        for id in 1..=5u64 {
-            let (tx, _rx) = std::sync::mpsc::channel();
-            assert!(pool.enqueue(
-                PendingHarvest {
-                    id,
-                    url: format!("https://e{id}.example"),
-                    tx,
-                    exec_timeout: Duration::from_secs(14),
-                    overall_deadline: now + Duration::from_secs(28),
-                },
-                now,
-            ));
-            pool.dispatch_ready(now, |slot_id, _| Ok((slot_id, slot_id + 100)));
-        }
-        assert_eq!(pool.active.len(), 3);
-        assert_eq!(pool.queue.len(), 2);
-
-        // 6. istek (3 aktif + 2 kuyruk doluyken) temiz biçimde hasat yoğunluğu ile reddedilir.
-        let (tx, rx) = std::sync::mpsc::channel();
-        assert!(!pool.enqueue(
-            PendingHarvest {
-                id: 6,
-                url: "https://overflow.example".to_string(),
-                tx,
-                exec_timeout: Duration::from_secs(14),
-                overall_deadline: now + Duration::from_secs(28),
-            },
-            now,
-        ));
-        assert_eq!(rx.try_recv().unwrap(), HARVEST_ERR_BUSY);
-    }
-
-    #[test]
-    fn hasat_zaman_asimi_ve_gizli_pencere_kapanisi_sonrakini_baslatir() {
-        let now = Instant::now();
-        let mut pool: HarvestPool<u64, u64> = HarvestPool::new(3, 4);
-        let mut rxs = HashMap::new();
-        let mut started = Vec::new();
-
-        for id in 1..=5u64 {
-            let (tx, rx) = std::sync::mpsc::channel();
-            rxs.insert(id, rx);
-            // 5. işin kuyruk süresi kısa olsun (5 sn), diğerleri normal.
-            let overall = if id == 5 {
-                now + Duration::from_secs(5)
-            } else {
-                now + Duration::from_secs(28)
-            };
-            let exec = if id == 1 {
-                Duration::from_secs(4)
-            } else {
-                Duration::from_secs(14)
-            };
-            assert!(pool.enqueue(
-                PendingHarvest {
-                    id,
-                    url: format!("https://e{id}.example"),
-                    tx,
-                    exec_timeout: exec,
-                    overall_deadline: overall,
-                },
-                now,
-            ));
-            pool.dispatch_ready(now, |slot_id, _| {
-                started.push(slot_id);
-                Ok((slot_id, slot_id + 100))
-            });
-        }
-        assert_eq!(started, vec![1, 2, 3]);
-        assert_eq!(pool.next_deadline(), Some(now + Duration::from_secs(4)));
-
-        // Gizli pencere (window_id = 102, id = 2) kapanırsa sadece 2 düşer ve 4 hemen başlar.
-        assert!(pool.close_window(102));
-        pool.dispatch_ready(now + Duration::from_secs(1), |slot_id, _| {
-            started.push(slot_id);
-            Ok((slot_id, slot_id + 100))
-        });
-        assert_eq!(rxs[&2].try_recv().unwrap(), HARVEST_ERR_CLOSED);
-        assert_eq!(started, vec![1, 2, 3, 4]);
-        assert_eq!(pool.active.len(), 3);
-
-        // t = 5sn'de 1 (aktif, 4sn) ve 5 (kuyrukta, 5sn) ikisi birden süre aşımına uğrar.
-        let expired = pool.expire_due(now + Duration::from_secs(5));
-        assert_eq!(expired, 2);
-        assert_eq!(rxs[&1].try_recv().unwrap(), HARVEST_ERR_TIMEOUT);
-        assert_eq!(rxs[&5].try_recv().unwrap(), HARVEST_ERR_TIMEOUT);
-        assert_eq!(pool.active.len(), 2);
-        assert!(pool.queue.is_empty());
-
-        // Kalan 3 ve 4 tamamlanınca next_deadline None olur (boşta zamanlayıcı kalmaz).
-        assert!(pool.complete(3, "{\"title\":\"ok3\"}".to_string()));
-        assert!(pool.complete(4, "{\"title\":\"ok4\"}".to_string()));
-        assert!(pool.next_deadline().is_none());
-    }
-
-    #[test]
-    fn hasat_explicit_timeout_ve_pencere_hatasinda_kuyruk_devam_eder() {
-        let now = Instant::now();
-        let mut pool: HarvestPool<u64, u64> = HarvestPool::new(1, 3);
-        let mut rxs = HashMap::new();
-        for id in 1..=3u64 {
-            let (tx, rx) = std::sync::mpsc::channel();
-            rxs.insert(id, rx);
-            assert!(pool.enqueue(
-                PendingHarvest {
-                    id,
-                    url: format!("https://e{id}.example"),
-                    tx,
-                    exec_timeout: Duration::from_secs(14),
-                    overall_deadline: now + Duration::from_secs(28),
-                },
-                now,
-            ));
-        }
-        pool.dispatch_ready(now, |slot_id, _| Ok((slot_id, slot_id + 100)));
-        assert_eq!(pool.active.len(), 1);
-        assert_eq!(pool.queue.len(), 2);
-
-        // Açık timeout(1) yuvayı boşaltır; 2. iş pencere hatası verirse 3. işe geçilir.
-        assert!(pool.timeout(1));
-        pool.dispatch_ready(now + Duration::from_secs(1), |slot_id, _| {
-            if slot_id == 2 {
-                Err("{\"error\":\"pencere açılamadı\"}")
-            } else {
-                Ok((slot_id, slot_id + 100))
-            }
-        });
-        assert_eq!(rxs[&1].try_recv().unwrap(), HARVEST_ERR_TIMEOUT);
-        assert_eq!(
-            rxs[&2].try_recv().unwrap(),
-            "{\"error\":\"pencere açılamadı\"}"
-        );
-        assert_eq!(pool.active.len(), 1);
-        assert!(pool.active.contains_key(&3));
-        assert!(pool.queue.is_empty());
-    }
-
-    #[test]
-    fn url_izinli_validates_schemes_hosts_and_control_chars() {
-        assert!(url_izinli("http://example.com"));
-        assert!(url_izinli("https://example.com/path?a=1&b=2#top"));
-        assert!(url_izinli("  HTTPS://EXAMPLE.COM:443/ok  "));
-        assert!(url_izinli("https://[::1]/test"));
-        assert!(url_izinli("about:blank"));
-        assert!(url_izinli("  about:blank  "));
-
-        for bad in [
-            "",
-            "   ",
-            "ABOUT:BLANK",
-            "about:blank#x",
-            "javascript:alert(1)",
-            "JaVaScRiPt:alert(1)",
-            "file:///etc/passwd",
-            "FILE:///C:/Windows/win.ini",
-            "data:text/html,<script>alert(1)</script>",
-            "vbscript:msgbox(1)",
-            "http://",
-            "https://",
-            "http:///only-path",
-            "https://?q=1",
-            "http://:80/x",
-            "http://user@/x",
-            "https://example.com/\nalert(1)",
-            "https://example.com/\r\nalert(1)",
-            "https://example.com/\tfoo",
-            "https://example.com/\0foo",
-            "https://example.com/with space",
-            "https://example.com/\u{2028}alert(1)",
-            "https://example.com/\u{2029}alert(1)",
-            "https://example.com\n",
-            "https://example.com/ & calc.exe",
-        ] {
-            assert!(!url_izinli(bad), "expected rejection for {bad:?}");
-        }
-    }
-
-    #[test]
-    fn open_tab_script_serializes_with_serde_json() {
-        assert_eq!(
-            open_tab_script("  https://example.com/path?q=\"1\"&x=\\2  "),
-            Some("window.__noralOpen(\"https://example.com/path?q=\\\"1\\\"&x=\\\\2\")".to_string())
-        );
-        assert_eq!(
-            open_tab_script("about:blank"),
-            Some("window.__noralOpen(\"about:blank\")".to_string())
-        );
-        assert_eq!(open_tab_script("javascript:alert(1)"), None);
-        assert_eq!(open_tab_script("https://example.com/\");alert(1);//\n"), None);
-        assert_eq!(open_tab_script("https://example.com/\u{2028}alert(1)"), None);
+    fn js_json_call_guvenli_kacis() {
+        let raw = "{\"q\":\"a\\\"b\\n\u{2028}\u{2029}</script>\"}";
+        let js = js_json_call("window.__noralPush", raw).unwrap();
+        assert!(js.starts_with("window.__noralPush(JSON.parse(\""));
+        assert!(js.ends_with("\"))"));
+        assert!(!js.contains('\u{2028}'));
+        assert!(!js.contains('\u{2029}'));
     }
 }

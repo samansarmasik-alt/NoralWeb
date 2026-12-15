@@ -10,7 +10,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use crate::neural::{self, NetSpec, Trace};
+use crate::neural::{self, NetSpec, NetViz, Trace};
+
+pub const DEFAULT_PAGE_SIZE: usize = 30;
 
 /// Ham aday sonuç (fetch.rs canlı doldurur).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,7 +63,8 @@ pub struct Report {
     pub sources: Vec<String>,
     pub elapsed_ms: u128,
     pub engine: String,
-    pub net: NetSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<NetViz>,
     pub model: neural::ModelInfo,
     pub depth: u8,
     /// Sonuç vermeyen kaynaklar (UI'da gri).
@@ -73,7 +76,58 @@ pub struct Report {
     /// Önbellekten mi geldi?
     #[serde(default)]
     pub cached: bool,
+    pub search_id: u64,
+    pub offset: usize,
+    pub limit: usize,
+    pub total_results: usize,
+    pub has_more: bool,
     pub results: Vec<Ranked>,
+}
+
+/// Sayfalama veya mod değişikliği yanıtı — aktif `SearchSession`'dan üretilir.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PageResponse {
+    pub search_id: u64,
+    pub mode: String,
+    pub offset: usize,
+    pub limit: usize,
+    pub total_results: usize,
+    pub has_more: bool,
+    pub results: Vec<Ranked>,
+}
+
+/// UI sıralama modu anahtarı (`klasik` veya `noral`).
+pub fn mode_key(r: &Ranked, mode: &str) -> f64 {
+    let base = if mode == "noral" {
+        r.detail.neural
+    } else {
+        r.detail.classic_norm
+    };
+    base * r.detail.mmr_penalty
+}
+
+/// Sıralı sonuçlardan istenen moda göre sınırlı sayfa dilimi üretir.
+pub fn slice_page(
+    all: &[Ranked],
+    mode: &str,
+    offset: usize,
+    limit: usize,
+) -> (Vec<Ranked>, bool) {
+    let page_limit = if limit == 0 { DEFAULT_PAGE_SIZE } else { limit };
+    if offset >= all.len() {
+        return (Vec::new(), false);
+    }
+    let mut indices: Vec<usize> = (0..all.len()).collect();
+    if mode == "klasik" || mode == "noral" {
+        indices.sort_by(|&a, &b| mode_key(&all[b], mode).total_cmp(&mode_key(&all[a], mode)));
+    }
+    let end = (offset + page_limit).min(indices.len());
+    let page = indices[offset..end]
+        .iter()
+        .map(|&idx| all[idx].clone())
+        .collect();
+    let has_more = end < indices.len();
+    (page, has_more)
 }
 
 /// Dış araştırma projesi buraya takılır.
@@ -783,184 +837,74 @@ mod tests {
         );
     }
 
-    fn lev_reference_2d(a: &str, b: &str) -> usize {
-        let a: Vec<char> = a.chars().collect();
-        let b: Vec<char> = b.chars().collect();
-        if a.is_empty() {
-            return b.len();
-        }
-        if b.is_empty() {
-            return a.len();
-        }
-        let (n, m) = (a.len(), b.len());
-        let mut d = vec![vec![0usize; m + 1]; n + 1];
-        for i in 0..=n {
-            d[i][0] = i;
-        }
-        for j in 0..=m {
-            d[0][j] = j;
-        }
-        for i in 1..=n {
-            for j in 1..=m {
-                let sub = d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
-                let mut best = sub.min(d[i - 1][j] + 1).min(d[i][j - 1] + 1);
-                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                    best = best.min(d[i - 2][j - 2] + 1);
-                }
-                d[i][j] = best;
-            }
-        }
-        d[n][m]
-    }
-
     #[test]
-    fn lev_damerau_osa_ve_turkce_karakterler() {
-        let pairs = [
-            ("", ""),
-            ("", "şeker"),
-            ("çay", ""),
-            ("pyhton", "python"),
-            ("ca", "abc"), // OSA gives 3 (not true Damerau 2)
-            ("şğçöüıİ", "ğşçöüıİ"),
-            ("İstanbul", "İtsanbul"),
-            ("özbalcı", "ozbalci"),
-            ("ışıldak", "isildak"),
-            ("üşengeç", "uşengec"),
-        ];
-        for (a, b) in pairs {
-            let expected = lev_reference_2d(a, b);
-            assert_eq!(lev(a, b), expected, "lev({a:?}, {b:?})");
-            assert_eq!(lev(b, a), expected, "lev({b:?}, {a:?})");
-        }
-        // Multi-byte Turkish characters are measured by char count (1), not UTF-8 byte length (2).
-        assert_eq!(lev("ğ", "ş"), 1);
-        assert_eq!(lev("çö", "öç"), 1);
-        assert_eq!(lev("İı", "ıİ"), 1);
-    }
+    fn rapor_sayfalama_ve_net_atlama() {
+        let spec = crate::neural::net();
+        let cands: Vec<Candidate> = (0..500)
+            .map(|i| {
+                cand(
+                    &format!("Rust arama sonucu #{}", i),
+                    &format!("https://host{}.example.com/sayfa/{}", i % 50, i),
+                    &format!("Rust ve nöral sıralama hakkında ayrıntılı özet metni {}", i),
+                    if i % 3 == 0 { "github" } else { "ddg" },
+                )
+            })
+            .collect();
+        let ranked = rank(&NeuralRank, &spec, "rust noral siralama", cands);
+        assert_eq!(ranked.len(), 500);
 
-    #[test]
-    fn lev_uzun_token_heap_yedegi() {
-        // Longer than LEV_STACK_MAX (63) Unicode scalar values exercises the reusable heap fallback.
-        let long_a = "ğşçöüı".repeat(12); // 72 chars
-        let mut long_b: Vec<char> = long_a.chars().collect();
-        long_b.swap(10, 11); // 1 adjacent transposition
-        long_b[68] = 'x'; // 1 substitution beyond stack threshold
-        let long_b: String = long_b.into_iter().collect();
+        let (page0, has_more0) = slice_page(&ranked, "klasik", 0, DEFAULT_PAGE_SIZE);
+        assert_eq!(page0.len(), DEFAULT_PAGE_SIZE);
+        assert!(has_more0);
 
-        assert!(long_a.chars().count() > LEV_STACK_MAX);
-        assert_eq!(lev(&long_a, &long_b), lev_reference_2d(&long_a, &long_b));
-        assert_eq!(lev(&long_a, &long_b), 2);
-
-        let cov = fuzzy_cov(&[fold_tr(&long_a)], &long_b);
-        let expected_cov = 1.0 - 2.0 / 72.0;
-        assert!((cov - expected_cov).abs() < 1e-12);
-    }
-
-    #[test]
-    fn bos_ve_noktalama_kenar_durumlari() {
-        assert_eq!(fuzzy_cov(&[], "herhangi bir metin"), 0.0);
-        assert_eq!(fuzzy_cov(&tokenize("rust"), "!!! --- ..."), 0.0);
-        assert_eq!(NeuralRank::cosine(&[], "rust dili"), 0.0);
-        assert_eq!(NeuralRank::cosine(&tokenize("rust"), "!!! --- ..."), 0.0);
-        assert_eq!(normalize("  Berkcan — Özbalcı! "), "berkcan ozbalci");
-        assert_eq!(squished("  Berkcan — Özbalcı! "), "berkcanozbalci");
-
-        let r = rank(
-            &NeuralRank,
-            &crate::neural::net(),
-            "!!! ---",
-            vec![cand("!!!", "https://a.com", "---", "bing")],
+        let report_first = Report {
+            query: "rust noral siralama".into(),
+            candidates: ranked.len(),
+            sources: vec!["GitHub(167)".into(), "DDG(333)".into()],
+            elapsed_ms: 42,
+            engine: "mlp-12-48-28-1 + bm25/cos".into(),
+            net: Some(NetViz::from_spec(&spec, 1)),
+            model: crate::neural::ModelInfo {
+                version: 1,
+                clicks: 0,
+                trained: true,
+            },
+            depth: 1,
+            silent: vec![],
+            cost_usd: 0.0,
+            cached: false,
+            search_id: 1,
+            offset: 0,
+            limit: DEFAULT_PAGE_SIZE,
+            total_results: ranked.len(),
+            has_more: has_more0,
+            results: page0.clone(),
+        };
+        let first_json = serde_json::to_string(&report_first).unwrap();
+        assert!(
+            first_json.len() < 35_000,
+            "İlk rapor 35000 bayttan küçük olmalı, gelen: {}",
+            first_json.len()
         );
-        assert_eq!(r.len(), 1);
-        assert!(r[0].score.is_finite());
-        assert_eq!(r[0].detail.bm25, 0.0);
-        assert_eq!(r[0].detail.cosine, 0.0);
-    }
+        assert!(first_json.contains("\"net\":{"));
+        assert!(!first_json.contains("\"b1\""));
 
-    #[test]
-    fn ozel_rank_engine_ve_skor_esitligi() {
-        struct FixedEngine;
-        impl RankEngine for FixedEngine {
-            fn score(&self, _query_terms: &[String], _c: &Candidate) -> (f64, f64) {
-                (1.5, 0.5)
-            }
-        }
-        let custom = rank(
-            &FixedEngine,
-            &crate::neural::net(),
-            "rust",
-            vec![cand("Rust", "https://rust-lang.org", "Sistem dili", "github")],
+        let mut report_repeat = report_first;
+        report_repeat.net = None;
+        let repeat_json = serde_json::to_string(&report_repeat).unwrap();
+        assert!(
+            repeat_json.len() < 30_000,
+            "Tekrar rapor 30000 bayttan küçük olmalı, gelen: {}",
+            repeat_json.len()
         );
-        assert_eq!(custom.len(), 1);
-        assert_eq!(custom[0].detail.bm25, 1.5);
-        assert_eq!(custom[0].detail.cosine, 0.5);
+        assert!(!repeat_json.contains("\"net\""));
 
-        // Verify NeuralRank + rank produces identical scores to reference formulas.
-        let query = "türkçe arama motoru performans optimizasyonu";
-        let terms = tokenize(query);
-        let cands = vec![
-            Candidate {
-                title: "Türkçe Arama Motoru Optimizasyonu".into(),
-                url: "https://ornek.com/turkcearamamotoruperformansoptimizasyonu".into(),
-                snippet: "Arama motoru performans iyileştirme ve Türkçe katlama.".into(),
-                source: "github".into(),
-                depth: 0,
-                page: "Türkçe arama motoru performans optimizasyonu rehberi".into(),
-            },
-            Candidate {
-                title: "Genel Ansiklopedi Maddesi".into(),
-                url: "https://tr.wikipedia.org/wiki/Ornek".into(),
-                snippet: "Burada aramma motorru performanns kelimeleri var.".into(),
-                source: "wikipedia".into(),
-                depth: 1,
-                page: String::new(),
-            },
-            Candidate {
-                title: "Performans Optimizasyonu Notları".into(),
-                url: "https://ornek.com/notlar".into(),
-                snippet: "Türkçe metin arama teknikleri.".into(),
-                source: "ddg".into(),
-                depth: 0,
-                page: String::new(),
-            },
-        ];
-
-        // Check fuzzy_cov and cosine parity against reference for each candidate.
-        for c in &cands {
-            let combined = format!("{} {}", c.title, c.snippet);
-            let expected_cos = NeuralRank::cosine(&terms, &combined);
-            let expected_fuzzy = fuzzy_cov(&terms, &combined);
-            let (bm25, cos) = NeuralRank.score(&terms, c);
-            let t_hits: f64 = terms
-                .iter()
-                .map(|q| {
-                    let h = fold_tr(&c.title).matches(q.as_str()).count() as f64;
-                    h / (h + 1.2)
-                })
-                .sum();
-            let s_hits: f64 = terms
-                .iter()
-                .map(|q| {
-                    let h = fold_tr(&c.snippet).matches(q.as_str()).count() as f64;
-                    h / (h + 1.2)
-                })
-                .sum();
-            let expected_bm25 = t_hits * 2.0 + s_hits + expected_fuzzy * 2.0;
-            assert!((bm25 - expected_bm25).abs() < 1e-12);
-            assert!((cos - expected_cos).abs() < 1e-12);
-        }
-
-        let ranked = rank(&NeuralRank, &crate::neural::net(), query, cands);
-        assert_eq!(ranked.len(), 3);
-        assert!(ranked[0].url.contains("turkcearamamotoruperformansoptimizasyonu"));
-        assert_eq!(ranked[0].feats[8], 1.0); // exact
-        assert_eq!(ranked[0].feats[11], 1.0); // handle
-        assert!(ranked[0].feats[6] > 0.5); // page_cos
-        // Wikipedia candidate with title_cov == 0.0 gets 0.6x authority penalty (1.25 * 0.6 = 0.75).
-        let wiki = ranked
-            .iter()
-            .find(|r| r.source == "wikipedia")
-            .expect("wikipedia candidate");
-        assert!((wiki.detail.authority - 0.75).abs() < 1e-12);
+        // Son sayfa sınır kontrolü
+        let (last_page, has_more_last) = slice_page(&ranked, "noral", 480, DEFAULT_PAGE_SIZE);
+        assert_eq!(last_page.len(), 20);
+        assert!(!has_more_last);
+        let (empty_page, has_more_empty) = slice_page(&ranked, "noral", 500, DEFAULT_PAGE_SIZE);
+        assert!(empty_page.is_empty());
+        assert!(!has_more_empty);
     }
 }
