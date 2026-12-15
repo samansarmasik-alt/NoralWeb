@@ -3,9 +3,11 @@
 mod fetch;
 mod neural;
 mod nim;
+mod origin;
 mod research;
 
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -96,6 +98,17 @@ fn has_key(service: &str) -> bool {
 fn url_izinli(u: &str) -> bool {
     let l = u.trim().to_lowercase();
     l.starts_with("http://") || l.starts_with("https://") || l == "about:blank"
+}
+
+/// Ana WebView yalnızca kabuk kökenindeyken JS çalıştırır.
+fn eval_if_shell(webview: &wry::WebView, js: &str) {
+    if webview
+        .url()
+        .map(|u| origin::is_shell_origin(&u))
+        .unwrap_or(false)
+    {
+        let _ = webview.evaluate_script(js);
+    }
 }
 
 #[derive(Debug)]
@@ -842,9 +855,28 @@ fn main() {
     let proxy_loop = proxy.clone();
 
     let webview = WebViewBuilder::new()
-        .with_html(SHELL_HTML)
+        .with_custom_protocol(origin::SHELL_SCHEME.into(), |_webview_id, req| {
+            let path = req.uri().path();
+            if path == "/" || path.is_empty() || path == "/index.html" {
+                wry::http::Response::builder()
+                    .status(wry::http::StatusCode::OK)
+                    .header(wry::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+                    .body(Cow::Borrowed(SHELL_HTML.as_bytes()))
+                    .unwrap()
+            } else {
+                wry::http::Response::builder()
+                    .status(wry::http::StatusCode::NOT_FOUND)
+                    .body(Cow::Borrowed(b"".as_slice()))
+                    .unwrap()
+            }
+        })
+        .with_url(origin::SHELL_URL)
+        .with_navigation_handler(|url| origin::is_shell_origin(&url))
         .with_devtools(cfg!(debug_assertions))
         .with_ipc_handler(move |req: wry::http::Request<String>| {
+            if !origin::is_shell_origin(&req.uri().to_string()) {
+                return;
+            }
             let r: IpcReq = match serde_json::from_str(req.body()) {
                 Ok(p) => p,
                 Err(_) => return,
@@ -1162,34 +1194,35 @@ fn main() {
             }
             Event::UserEvent(UserEvent::ResearchResult(json)) => {
                 let js = format!("window.__noralPush({})", json);
-                let _ = webview.evaluate_script(&js);
+                eval_if_shell(&webview, &js);
             }
             Event::UserEvent(UserEvent::TestResult(json)) => {
                 let js = format!("window.__noralTest({})", json);
-                let _ = webview.evaluate_script(&js);
+                eval_if_shell(&webview, &js);
             }
             Event::UserEvent(UserEvent::KeyStatus(json)) => {
                 let js = format!("window.__noralKeys({})", json);
-                let _ = webview.evaluate_script(&js);
+                eval_if_shell(&webview, &js);
             }
             Event::UserEvent(UserEvent::AgentProgress(json)) => {
                 let js = format!("window.__noralAgentProgress({})", json);
-                let _ = webview.evaluate_script(&js);
+                eval_if_shell(&webview, &js);
             }
             Event::UserEvent(UserEvent::AgentResult(json)) => {
                 let js = format!("window.__noralAgentResult({})", json);
-                let _ = webview.evaluate_script(&js);
+                eval_if_shell(&webview, &js);
             }
             Event::UserEvent(UserEvent::OpenTab(url)) => {
                 // Son kapı: güvensiz şema açılmaz, durum satırında uyarılır.
                 if !url_izinli(&url) {
-                    let _ = webview.evaluate_script(
+                    eval_if_shell(
+                        &webview,
                         "document.getElementById('stxt').textContent='engellendi: güvensiz şema'",
                     );
                 } else {
                     let esc = url.replace('\\', "\\\\").replace('"', "\\\"");
                     let js = format!("window.__noralOpen(\"{}\")", esc);
-                    let _ = webview.evaluate_script(&js);
+                    eval_if_shell(&webview, &js);
                 }
             }
             // Deneysel hasatçı: sınırlı FIFO kuyruk + en fazla 3 gizli pencere.
