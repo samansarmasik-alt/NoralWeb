@@ -7,13 +7,13 @@ ARCH="$1"
 BIN="$2"
 if [ -n "${3:-}" ]; then
   VERSION="$3"
-elif [ -n "${VERSION:-}" ]; then
-  VERSION="$VERSION"
-elif [ -f Cargo.toml ]; then
-  VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
-else
-  echo "HATA: surum belirtilmedi (3. arguman, VERSION degiskeni veya Cargo.toml gerekli)." >&2
-  exit 1
+elif [ -z "${VERSION:-}" ]; then
+  if [ -f Cargo.toml ]; then
+    VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+  else
+    echo "HATA: surum belirtilmedi (3. arguman, VERSION degiskeni veya Cargo.toml gerekli)." >&2
+    exit 1
+  fi
 fi
 VERSION="${VERSION#v}"
 APP="NoralWeb.app"
