@@ -95,46 +95,35 @@ pub fn sigmoid(x: f32) -> f32 {
 }
 
 pub fn forward(net: &NetSpec, x: [f32; N_IN]) -> Trace {
-    // forward_full sırası: (z1, h1, z2, h2, o_ham, o_sig) — ham o alınır, TEK sigmoid!
-    let (_, _, _, hidden, o, _) = forward_full(net, x);
+    let (_, hidden, output) = forward_full(net, x);
     Trace {
         feats: x,
         hidden,
-        output: sigmoid(o),
+        output,
     }
 }
 
-/// Ara değerlerle ileri-besleme: (z1, h1, z2, h2, z3, o).
-fn forward_full(
-    net: &NetSpec,
-    x: [f32; N_IN],
-) -> (
-    [f32; H1],
-    [f32; H1],
-    [f32; H2],
-    [f32; H2],
-    f32,
-    f32,
-) {
-    let mut z1 = [0.0f32; H1];
-    let mut h1 = [0.0f32; H1];
-    for h in 0..H1 {
-        let mut s = net.b1[h];
-        for i in 0..N_IN {
-            s += net.w1[i * H1 + h] * x[i];
+/// Ara değerlerle ileri-besleme: (h1, h2, o_sig).
+fn forward_full(net: &NetSpec, x: [f32; N_IN]) -> ([f32; H1], [f32; H2], f32) {
+    let mut h1 = net.b1;
+    for (i, &xi) in x.iter().enumerate() {
+        let row = i * H1;
+        for (h, h1h) in h1.iter_mut().enumerate() {
+            *h1h += net.w1[row + h] * xi;
         }
-        z1[h] = s;
-        h1[h] = tanh(s);
     }
-    let mut z2 = [0.0f32; H2];
-    let mut h2 = [0.0f32; H2];
-    for h in 0..H2 {
-        let mut s = net.b2[h];
-        for k in 0..H1 {
-            s += net.w2[k * H2 + h] * h1[k];
+    for v in &mut h1 {
+        *v = tanh(*v);
+    }
+    let mut h2 = net.b2;
+    for (k, &h1k) in h1.iter().enumerate() {
+        let row = k * H2;
+        for (h, h2h) in h2.iter_mut().enumerate() {
+            *h2h += net.w2[row + h] * h1k;
         }
-        z2[h] = s;
-        h2[h] = tanh(s);
+    }
+    for v in &mut h2 {
+        *v = tanh(*v);
     }
     let mut o = net.b3;
     for h in 0..H2 {
@@ -144,9 +133,10 @@ fn forward_full(
     for i in 0..N_IN {
         o += net.v[i] * x[i];
     }
-    (z1, h1, z2, h2, o, sigmoid(o))
+    (h1, h2, sigmoid(o))
 }
 
+#[cfg(test)]
 type Grads = (
     [f32; N_IN * H1],
     [f32; H1],
@@ -158,8 +148,9 @@ type Grads = (
 );
 
 /// Tek örnek gradyanı (dL/do verildiğinde). Zincir: o → h2 → h1 → w1 + atla-bağ.
+#[cfg(test)]
 fn grads(net: &NetSpec, x: [f32; N_IN], d_l_do: f32) -> Grads {
-    let (_, h1, _, h2, _, s) = forward_full(net, x);
+    let (h1, h2, s) = forward_full(net, x);
     let d3 = d_l_do * s * (1.0 - s);
     let mut gw1 = [0.0f32; N_IN * H1];
     let mut gb1 = [0.0f32; H1];
@@ -172,19 +163,20 @@ fn grads(net: &NetSpec, x: [f32; N_IN], d_l_do: f32) -> Grads {
     }
     for h in 0..H2 {
         gw3[h] = d3 * h2[h];
-        let d2 = d3 * net.w3[h] * (1.0 - h2[h] * h2[h]);
-        gb2[h] = d2;
-        for k in 0..H1 {
-            gw2[k * H2 + h] = d2 * h1[k];
-        }
+        gb2[h] = d3 * net.w3[h] * (1.0 - h2[h] * h2[h]);
     }
     for k in 0..H1 {
+        let hk = h1[k];
+        let base = k * H2;
+        let w2_row = &net.w2[base..base + H2];
+        let gw2_row = &mut gw2[base..base + H2];
         let mut back = 0.0;
         for h in 0..H2 {
-            let d2 = d3 * net.w3[h] * (1.0 - h2[h] * h2[h]);
-            back += d2 * net.w2[k * H2 + h];
+            let d2 = gb2[h];
+            gw2_row[h] = d2 * hk;
+            back += d2 * w2_row[h];
         }
-        let d1 = back * (1.0 - h1[k] * h1[k]);
+        let d1 = back * (1.0 - hk * hk);
         gb1[k] = d1;
         for i in 0..N_IN {
             gw1[i * H1 + k] = d1 * x[i];
@@ -193,6 +185,7 @@ fn grads(net: &NetSpec, x: [f32; N_IN], d_l_do: f32) -> Grads {
     (gw1, gb1, gw2, gb2, gw3, d3, gv)
 }
 
+#[cfg(test)]
 fn apply(net: &mut NetSpec, g: &Grads, lr: f32, decay: f32) {
     for i in 0..N_IN {
         for h in 0..H1 {
@@ -221,6 +214,80 @@ fn apply(net: &mut NetSpec, g: &Grads, lr: f32, decay: f32) {
             net.v[i] = 0.0;
         }
     }
+}
+
+/// Tek çift için kaynaştırılmış ileri-besleme + geri-yayılım + ağırlık güncellemesi.
+fn train_pair_step(net: &mut NetSpec, good: [f32; N_IN], bad: [f32; N_IN], lr: f32) -> f32 {
+    const DECAY: f32 = 0.01;
+    let (h1g, h2g, og) = forward_full(net, good);
+    let (h1b, h2b, ob) = forward_full(net, bad);
+    let d = og - ob;
+    let s = sigmoid(d);
+    let pair_loss = -(s.ln().max(-20.0));
+    let push = 1.0 - s;
+
+    let d3g = (-push) * og * (1.0 - og);
+    let d3b = push * ob * (1.0 - ob);
+
+    let mut d2g = [0.0f32; H2];
+    let mut d2b = [0.0f32; H2];
+    for h in 0..H2 {
+        d2g[h] = d3g * net.w3[h] * (1.0 - h2g[h] * h2g[h]);
+        d2b[h] = d3b * net.w3[h] * (1.0 - h2b[h] * h2b[h]);
+    }
+
+    let mut d1g = [0.0f32; H1];
+    let mut d1b = [0.0f32; H1];
+    for k in 0..H1 {
+        let row = k * H2;
+        let h1gk = h1g[k];
+        let h1bk = h1b[k];
+        let mut back_g = 0.0f32;
+        let mut back_b = 0.0f32;
+        for h in 0..H2 {
+            let idx = row + h;
+            let w = net.w2[idx];
+            back_g += d2g[h] * w;
+            back_b += d2b[h] * w;
+            let g = d2g[h] * h1gk + d2b[h] * h1bk;
+            net.w2[idx] = w - lr * (g + DECAY * w);
+        }
+        d1g[k] = back_g * (1.0 - h1gk * h1gk);
+        d1b[k] = back_b * (1.0 - h1bk * h1bk);
+    }
+
+    for i in 0..N_IN {
+        let xg = good[i];
+        let xb = bad[i];
+        let row = i * H1;
+        for h in 0..H1 {
+            let idx = row + h;
+            let g = d1g[h] * xg + d1b[h] * xb;
+            net.w1[idx] -= lr * (g + DECAY * net.w1[idx]);
+        }
+    }
+    for h in 0..H1 {
+        let g = d1g[h] + d1b[h];
+        net.b1[h] -= lr * (g + DECAY * net.b1[h]);
+    }
+    for h in 0..H2 {
+        let gb2 = d2g[h] + d2b[h];
+        net.b2[h] -= lr * (gb2 + DECAY * net.b2[h]);
+        let gw3 = d3g * h2g[h] + d3b * h2b[h];
+        net.w3[h] -= lr * (gw3 + DECAY * net.w3[h]);
+    }
+    net.b3 -= lr * ((d3g + d3b) + DECAY * net.b3);
+    for i in 0..N_IN {
+        // Atla-bağda çürüme YOK (güvenilir doğrusal önsel; ezilmesin).
+        let gv = d3g * good[i] + d3b * bad[i];
+        net.v[i] -= lr * gv;
+        // İzdüşümsel SGD: atla-bağ hep pozitif kalır (eşleşme sinyali
+        // asla cezalandırmaz — tek-boyut derslerinin garantisi).
+        if net.v[i] < 0.0 {
+            net.v[i] = 0.0;
+        }
+    }
+    pair_loss
 }
 
 /// Pairwise lojistik eğitim: iyi > kötü. Son ortalama kaybı döner.
@@ -266,37 +333,7 @@ fn train_raw(
         loss = 0.0;
         for &pi in &order {
             let (good, bad) = pairs[pi];
-            let og = forward(net, good).output;
-            let ob = forward(net, bad).output;
-            let d = og - ob;
-            let s = sigmoid(d);
-            loss += -(s.ln().max(-20.0));
-            let push = 1.0 - s;
-            let gg = grads(net, good, -push);
-            let gb = grads(net, bad, push);
-            let mut tot = gg;
-            for i in 0..N_IN {
-                for h in 0..H1 {
-                    tot.0[i * H1 + h] += gb.0[i * H1 + h];
-                }
-            }
-            for h in 0..H1 {
-                tot.1[h] += gb.1[h];
-            }
-            for k in 0..H1 {
-                for h in 0..H2 {
-                    tot.2[k * H2 + h] += gb.2[k * H2 + h];
-                }
-            }
-            for h in 0..H2 {
-                tot.3[h] += gb.3[h];
-                tot.4[h] += gb.4[h];
-            }
-            tot.5 += gb.5;
-            for i in 0..N_IN {
-                tot.6[i] += gb.6[i];
-            }
-            apply(net, &tot, lr, 0.01);
+            loss += train_pair_step(net, good, bad, lr);
         }
     }
     if pairs.is_empty() {
@@ -367,6 +404,7 @@ pub const BASE_LR: f32 = 0.05;
 
 /// Tıklamayla online öğrenme: tıklanan > üstte atlananlar.
 /// Ham veri kullanılır (eşitleme yok — gerçek kullanıcı tercihi kutsaldır).
+#[allow(dead_code)] // Desktop (src/main.rs) tarafından kullanılır.
 pub fn learn_click(net: &mut NetSpec, clicked: [f32; N_IN], skipped: &[[f32; N_IN]]) {
     let pairs: Vec<([f32; N_IN], [f32; N_IN])> =
         skipped.iter().take(3).map(|s| (clicked, *s)).collect();
@@ -375,6 +413,7 @@ pub fn learn_click(net: &mut NetSpec, clicked: [f32; N_IN], skipped: &[[f32; N_I
     }
 }
 
+#[allow(dead_code)] // Desktop (src/main.rs) tarafından kullanılır.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub version: u32,
@@ -396,26 +435,63 @@ pub struct TrainState {
     pub clicks: u32,
 }
 
-/// exe'nin yanındaki model dosyası.
+/// Kullanıcı veri dizinindeki model dosyası.
 pub fn model_path() -> std::path::PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| std::env::temp_dir())
+    crate::nim::appdata_dir()
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                .unwrap_or_else(std::env::temp_dir)
+        })
         .join("noral-model.json")
 }
 
-/// Açılış: kayıtlı + uyumlu model varsa yükle, yoksa gömülü setle eğit.
-pub fn load_or_train() -> TrainState {
-    if let Ok(txt) = std::fs::read_to_string(model_path()) {
-        if let Ok(saved) = serde_json::from_str::<SavedModel>(&txt) {
-            // Mimari değiştiyse eski modeli çöpe at (düzleştirilmiş boyutlar).
-            if saved.net.w1.len() == N_IN * H1 && saved.net.w2.len() == H1 * H2 && saved.net.b1.len() == H1 {
-                return TrainState {
-                    net: saved.net,
-                    version: saved.version,
-                    clicks: saved.clicks,
-                };
+/// Eski sürümlerde exe'nin yanına kaydedilen model dosyası.
+fn legacy_model_path() -> Option<std::path::PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("noral-model.json")))
+}
+
+fn load_valid_model(path: &std::path::Path) -> Option<TrainState> {
+    let txt = std::fs::read_to_string(path).ok()?;
+    let saved = serde_json::from_str::<SavedModel>(&txt).ok()?;
+    // Mimari değiştiyse eski modeli çöpe at (düzleştirilmiş boyutlar).
+    if saved.net.w1.len() == N_IN * H1
+        && saved.net.w2.len() == H1 * H2
+        && saved.net.b1.len() == H1
+    {
+        Some(TrainState {
+            net: saved.net,
+            version: saved.version,
+            clicks: saved.clicks,
+        })
+    } else {
+        None
+    }
+}
+
+fn load_or_train_with_paths(
+    primary: &std::path::Path,
+    legacy: Option<&std::path::Path>,
+) -> TrainState {
+    if let Some(st) = load_valid_model(primary) {
+        return st;
+    }
+    if !primary.exists() {
+        if let Some(legacy_path) = legacy {
+            if legacy_path != primary {
+                if let Some(st) = load_valid_model(legacy_path) {
+                    if let Err(e) = save_to_path(&st, primary) {
+                        eprintln!(
+                            "noral-model taşınamadı ({}): {}",
+                            primary.display(),
+                            e
+                        );
+                    }
+                    return st;
+                }
             }
         }
     }
@@ -426,18 +502,109 @@ pub fn load_or_train() -> TrainState {
         version: 1,
         clicks: 0,
     };
-    save(&st);
+    if let Err(e) = save_to_path(&st, primary) {
+        eprintln!(
+            "noral-model kaydedilemedi ({}): {}",
+            primary.display(),
+            e
+        );
+    }
     st
 }
 
-pub fn save(st: &TrainState) {
+/// Açılış: kayıtlı + uyumlu model varsa yükle, yoksa eski konumdan taşı veya gömülü setle eğit.
+pub fn load_or_train() -> TrainState {
+    let primary = model_path();
+    let legacy = legacy_model_path();
+    load_or_train_with_paths(&primary, legacy.as_deref())
+}
+
+static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(not(target_os = "windows"))]
+fn replace_file(tmp_path: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
+    std::fs::rename(tmp_path, dest)
+}
+
+#[cfg(target_os = "windows")]
+fn replace_file(tmp_path: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::rename(tmp_path, dest) {
+        Ok(()) => Ok(()),
+        Err(first_err) if dest.exists() => {
+            let file_name = dest
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("noral-model.json");
+            let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let bak_path = dest.with_file_name(format!(
+                ".{}.{}.{}.bak",
+                file_name,
+                std::process::id(),
+                seq
+            ));
+            if std::fs::rename(dest, &bak_path).is_ok() {
+                match std::fs::rename(tmp_path, dest) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(&bak_path);
+                        Ok(())
+                    }
+                    Err(e) => {
+                        let _ = std::fs::rename(&bak_path, dest);
+                        Err(e)
+                    }
+                }
+            } else {
+                Err(first_err)
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn save_to_path(st: &TrainState, path: &std::path::Path) -> std::io::Result<()> {
     let saved = SavedModel {
         net: st.net.clone(),
         version: st.version,
         clicks: st.clicks,
     };
-    if let Ok(txt) = serde_json::to_string(&saved) {
-        let _ = std::fs::write(model_path(), txt);
+    let txt = serde_json::to_string(&saved)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("noral-model.json");
+    let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(
+        ".{}.{}.{}.tmp",
+        file_name,
+        std::process::id(),
+        seq
+    ));
+    if let Err(e) = std::fs::write(&tmp_path, txt.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = replace_file(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub fn save(st: &TrainState) {
+    let path = model_path();
+    if let Err(e) = save_to_path(st, &path) {
+        eprintln!(
+            "noral-model kaydedilemedi ({}): {}",
+            path.display(),
+            e
+        );
     }
 }
 
@@ -452,7 +619,8 @@ pub struct Probe {
 
 /// Deterministik self-test.
 pub fn self_test(n: &NetSpec) -> Vec<Probe> {
-    let cases: [(&str, [f32; N_IN], &str, Box<dyn Fn(f32) -> bool>); 7] = [
+    type ProbeCase<'a> = (&'a str, [f32; N_IN], &'a str, Box<dyn Fn(f32) -> bool>);
+    let cases: [ProbeCase<'_>; 7] = [
         (
             "tam eşleşme + otoriter",
             [0.95, 0.90, 1.00, 1.00, 0.80, 0.90, 0.85, 1.00, 1.00, 1.00, 1.00, 0.80],
@@ -542,6 +710,16 @@ pub fn self_test(n: &NetSpec) -> Vec<Probe> {
 }
 
 #[cfg(test)]
+pub(crate) fn trained_test_net() -> &'static NetSpec {
+    static TRAINED: std::sync::OnceLock<NetSpec> = std::sync::OnceLock::new();
+    TRAINED.get_or_init(|| {
+        let mut n = net();
+        train_pairwise(&mut n, &BASE_PAIRS, BASE_EPOCHS, BASE_LR);
+        n
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -605,11 +783,56 @@ mod tests {
     }
 
     #[test]
+    fn kaynastirilmis_adim_esdeger() {
+        // Kaynaştırılmış pairwise adım vs iki grads toplamı + apply — birebir sayısal eşdeğerlik.
+        let mut fused = net();
+        let mut reference = fused.clone();
+        let (good, bad) = BASE_PAIRS[0];
+        let lr = BASE_LR;
+
+        let fused_loss = train_pair_step(&mut fused, good, bad, lr);
+
+        let og = forward(&reference, good).output;
+        let ob = forward(&reference, bad).output;
+        let s = sigmoid(og - ob);
+        let ref_loss = -(s.ln().max(-20.0));
+        let push = 1.0 - s;
+        let gg = grads(&reference, good, -push);
+        let gb = grads(&reference, bad, push);
+        let mut tot = gg;
+        for i in 0..N_IN * H1 {
+            tot.0[i] += gb.0[i];
+        }
+        for h in 0..H1 {
+            tot.1[h] += gb.1[h];
+        }
+        for i in 0..H1 * H2 {
+            tot.2[i] += gb.2[i];
+        }
+        for h in 0..H2 {
+            tot.3[h] += gb.3[h];
+            tot.4[h] += gb.4[h];
+        }
+        tot.5 += gb.5;
+        for i in 0..N_IN {
+            tot.6[i] += gb.6[i];
+        }
+        apply(&mut reference, &tot, lr, 0.01);
+
+        assert_eq!(fused_loss.to_bits(), ref_loss.to_bits());
+        assert_eq!(fused.w1, reference.w1);
+        assert_eq!(fused.b1, reference.b1);
+        assert_eq!(fused.w2, reference.w2);
+        assert_eq!(fused.b2, reference.b2);
+        assert_eq!(fused.w3, reference.w3);
+        assert_eq!(fused.b3.to_bits(), reference.b3.to_bits());
+        assert_eq!(fused.v, reference.v);
+    }
+
+    #[test]
     fn egitim_iyilestirir() {
-        let mut a = net();
-        let before = avg_loss(&a);
-        train_pairwise(&mut a, &BASE_PAIRS, BASE_EPOCHS, BASE_LR);
-        let after = avg_loss(&a);
+        let before = avg_loss(&net());
+        let after = avg_loss(trained_test_net());
         assert!(after < before, "kayıp düşmedi: {} -> {}", before, after);
     }
 
@@ -619,12 +842,11 @@ mod tests {
         // Not: kasıtlı gerilimli azınlık (tek-boyut saflığı vs etkileşim)
         // harman skorla (klasik %50) dengelenir; burada eşik %93'tür.
         // Gerçek kalite bekçileri: selftest probları + berkcan_ayrimi.
-        let mut n = net();
-        train_pairwise(&mut n, &BASE_PAIRS, BASE_EPOCHS, BASE_LR);
+        let n = trained_test_net();
         let mut yanlis = 0;
         for (idx, (g, b)) in BASE_PAIRS.iter().enumerate() {
-            let og = forward(&n, *g).output;
-            let ob = forward(&n, *b).output;
+            let og = forward(n, *g).output;
+            let ob = forward(n, *b).output;
             if og <= ob {
                 println!("TERS {}: iyi={:.3} kotu={:.3}", idx, og, ob);
                 yanlis += 1;
@@ -636,13 +858,128 @@ mod tests {
 
     #[test]
     fn selftest_tumu_gecer() {
-        let mut n = net();
-        train_pairwise(&mut n, &BASE_PAIRS, BASE_EPOCHS, BASE_LR);
-        let probes = self_test(&n);
+        let probes = self_test(trained_test_net());
         assert_eq!(probes.len(), 7);
         for p in &probes {
             assert!(p.pass, "prob başarısız: {} ({})", p.name, p.output);
         }
+    }
+
+    #[test]
+    fn model_path_uses_appdata_dir() {
+        if let Some(dir) = crate::nim::appdata_dir() {
+            assert_eq!(model_path(), dir.join("noral-model.json"));
+        }
+    }
+
+    #[test]
+    fn atomic_save_creates_parent_overwrites_and_leaves_no_temp_files() {
+        let root = std::env::temp_dir().join(format!(
+            "noral-atomic-save-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("nested").join("noral-model.json");
+
+        let st1 = TrainState {
+            net: net(),
+            version: 2,
+            clicks: 5,
+        };
+        save_to_path(&st1, &target).expect("initial save should create parent and succeed");
+        let loaded1 = load_valid_model(&target).expect("saved model should load");
+        assert_eq!(loaded1.version, 2);
+        assert_eq!(loaded1.clicks, 5);
+
+        let st2 = TrainState {
+            net: net(),
+            version: 3,
+            clicks: 9,
+        };
+        save_to_path(&st2, &target).expect("overwrite save should succeed atomically");
+        let loaded2 = load_valid_model(&target).expect("overwritten model should load");
+        assert_eq!(loaded2.version, 3);
+        assert_eq!(loaded2.clicks, 9);
+
+        let entries: Vec<String> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok().and_then(|e| e.file_name().into_string().ok()))
+            .collect();
+        assert_eq!(entries, vec!["noral-model.json".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_or_train_migrates_legacy_model_when_primary_missing() {
+        let root = std::env::temp_dir().join(format!(
+            "noral-legacy-migrate-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let primary = root.join("appdata").join("noral-model.json");
+        let legacy = root.join("exe_dir").join("noral-model.json");
+
+        let mut legacy_net = net();
+        legacy_net.b3 = 0.42;
+        let legacy_state = TrainState {
+            net: legacy_net,
+            version: 7,
+            clicks: 14,
+        };
+        save_to_path(&legacy_state, &legacy).expect("writing legacy model should succeed");
+
+        let loaded = load_or_train_with_paths(&primary, Some(&legacy));
+        assert_eq!(loaded.version, 7);
+        assert_eq!(loaded.clicks, 14);
+        assert!((loaded.net.b3 - 0.42).abs() < 1e-6);
+
+        // Verify migrated file was written to primary location.
+        let migrated = load_valid_model(&primary).expect("primary model should exist after migration");
+        assert_eq!(migrated.version, 7);
+        assert_eq!(migrated.clicks, 14);
+        assert!((migrated.net.b3 - 0.42).abs() < 1e-6);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_errors_on_unwritable_or_directory_target_and_cleans_up_temp() {
+        let root = std::env::temp_dir().join(format!(
+            "noral-save-error-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let st = TrainState {
+            net: net(),
+            version: 1,
+            clicks: 3,
+        };
+
+        // Case 1: target path is an existing directory, so atomic rename fails and temp must be removed.
+        let dir_target = root.join("noral-model.json");
+        std::fs::create_dir_all(&dir_target).unwrap();
+        assert!(save_to_path(&st, &dir_target).is_err());
+        let leftover_tmps: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok().and_then(|e| e.file_name().into_string().ok()))
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "leftover temp files not cleaned up: {:?}",
+            leftover_tmps
+        );
+
+        // Case 2: parent path is a regular file, so creating parent directory / temp file fails.
+        let file_as_parent = root.join("not-a-dir");
+        std::fs::write(&file_as_parent, b"blocking file").unwrap();
+        let unwritable = file_as_parent.join("noral-model.json");
+        assert!(save_to_path(&st, &unwritable).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn avg_loss(n: &NetSpec) -> f32 {
