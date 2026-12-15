@@ -39,14 +39,14 @@ esac
 BASE_URL="${NORAL_BASE_URL:-https://github.com/samansarmasik-alt/NoralWeb/releases/download/$TAG}"
 URL="$BASE_URL/$ASSET"
 DIR="${INSTALL_DIR:-$HOME/.local/bin}"
-mkdir -p "$DIR"
 
-TMP_BIN="$(mktemp)"
-TMP_SUM="$(mktemp)"
+TMP_DIR="$(mktemp -d)"
+TMP_BIN="$TMP_DIR/$ASSET"
+TMP_SUM="$TMP_DIR/SHA256SUMS"
 cleanup() {
-  rm -f "$TMP_BIN" "$TMP_SUM"
+  rm -rf "$TMP_DIR"
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM HUP
 
 echo "indiriliyor: $URL"
 curl -fsSL -o "$TMP_BIN" "$URL"
@@ -82,6 +82,7 @@ if [ "$ACTUAL_LOWER" != "$EXPECTED_LOWER" ]; then
   exit 1
 fi
 
+mkdir -p "$DIR"
 mv "$TMP_BIN" "$DIR/noral"
 chmod +x "$DIR/noral"
 "$DIR/noral" --version

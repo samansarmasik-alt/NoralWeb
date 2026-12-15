@@ -29,11 +29,188 @@ pub(crate) fn agent() -> &'static ureq::Agent {
     })
 }
 
+/// IPv4 adresinin kamuya açık (yönlendirilebilir) olup olmadığını kontrol eder.
+fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !(ip.is_unspecified()
+        || o[0] == 0 // 0.0.0.0/8 ("this network")
+        || ip.is_loopback() // 127.0.0.0/8
+        || ip.is_private() // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+        || ip.is_link_local() // 169.254.0.0/16 (cloud metadata dahil)
+        || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64.0.0/10 CGNAT
+        || ip.is_multicast() // 224.0.0.0/4
+        || ip.is_broadcast() // 255.255.255.255
+        || o[0] >= 240) // 240.0.0.0/4 ayrılmış
+}
+
+/// IPv6 adresinin kamuya açık olup olmadığını kontrol eder (IPv4-mapped dahil).
+fn is_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+    }
+    let seg = ip.segments();
+    // NAT64 well-known prefix: 64:ff9b::/96
+    if seg[0] == 0x0064
+        && seg[1] == 0xff9b
+        && seg[2] == 0
+        && seg[3] == 0
+        && seg[4] == 0
+        && seg[5] == 0
+    {
+        let v4 = std::net::Ipv4Addr::new(
+            (seg[6] >> 8) as u8,
+            (seg[6] & 0xff) as u8,
+            (seg[7] >> 8) as u8,
+            (seg[7] & 0xff) as u8,
+        );
+        return is_public_ipv4(v4);
+    }
+    // Kullanımdan kalkmış IPv4-uyumlu IPv6 (::a.b.c.d)
+    if seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 && seg[4] == 0 && seg[5] == 0 {
+        return false;
+    }
+    !(ip.is_unspecified()
+        || ip.is_loopback()
+        || ip.is_multicast()
+        || (seg[0] & 0xfe00) == 0xfc00 // fc00::/7 unique-local
+        || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+        || (seg[0] & 0xffc0) == 0xfec0) // fec0::/10 site-local
+}
+
+/// Verilen IP adresinin kamuya açık olup olmadığını doğrular.
+fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_public_ipv4(v4),
+        std::net::IpAddr::V6(v6) => is_public_ipv6(v6),
+    }
+}
+
+/// HTTP/HTTPS URL'sinden (şema, ana bilgisayar, port) üçlüsünü ayrıştırır.
+fn parse_http_url(url: &str) -> Result<(&str, &str, u16), String> {
+    if url.is_empty() || url.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+        return Err("geçersiz url karakteri".to_string());
+    }
+    let Some(sep) = url.find("://") else {
+        return Err("şema eksik".to_string());
+    };
+    let scheme = &url[..sep];
+    let default_port = if scheme.eq_ignore_ascii_case("http") {
+        80
+    } else if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else {
+        return Err("yalnızca http/https desteklenir".to_string());
+    };
+    let rest = &url[sep + 3..];
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return Err("geçersiz otorite".to_string());
+    }
+    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some(close) = after_open.find(']') else {
+            return Err("kapanmamış ipv6 parantezi".to_string());
+        };
+        let host = &after_open[..close];
+        if host.is_empty() || host.contains('%') {
+            return Err("geçersiz ipv6 adresi".to_string());
+        }
+        let tail = &after_open[close + 1..];
+        let port = if tail.is_empty() {
+            default_port
+        } else if let Some(p) = tail.strip_prefix(':') {
+            let parsed = p.parse::<u16>().map_err(|_| "geçersiz port".to_string())?;
+            if parsed == 0 {
+                return Err("geçersiz port".to_string());
+            }
+            parsed
+        } else {
+            return Err("geçersiz ipv6 otoritesi".to_string());
+        };
+        (host, port)
+    } else {
+        let mut parts = authority.split(':');
+        let host = parts.next().unwrap_or("");
+        let port = match (parts.next(), parts.next()) {
+            (None, None) => default_port,
+            (Some(p), None) => {
+                let parsed = p.parse::<u16>().map_err(|_| "geçersiz port".to_string())?;
+                if parsed == 0 {
+                    return Err("geçersiz port".to_string());
+                }
+                parsed
+            }
+            _ => return Err("geçersiz otorite".to_string()),
+        };
+        (host, port)
+    };
+    if host.is_empty() {
+        return Err("boş ana bilgisayar".to_string());
+    }
+    Ok((scheme, host, port))
+}
+
+/// Dışa giden URL'nin http/https olduğunu ve yalnızca kamuya açık IP'lere çözümlendiğini doğrular.
+/// DNS çözümü başarısızsa veya boş dönerse kapalı (Err) olarak başarısız olur.
+pub fn validate_public_url(url: &str) -> Result<(), String> {
+    let (_scheme, host, port) = parse_http_url(url)?;
+    let host_no_dot = host.trim_end_matches('.');
+    if host_no_dot.is_empty()
+        || host_no_dot.eq_ignore_ascii_case("localhost")
+        || host_no_dot.to_ascii_lowercase().ends_with(".localhost")
+    {
+        return Err("localhost engellendi".to_string());
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return if is_public_ip(ip) {
+            Ok(())
+        } else {
+            Err("kamuya açık olmayan ip engellendi".to_string())
+        };
+    }
+    let addrs: Vec<std::net::SocketAddr> =
+        std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
+            .map_err(|_| "dns çözümü başarısız".to_string())?
+            .collect();
+    if addrs.is_empty() {
+        return Err("dns boş döndü".to_string());
+    }
+    if addrs.iter().any(|a| !is_public_ip(a.ip())) {
+        return Err("kamuya açık olmayan ip engellendi".to_string());
+    }
+    Ok(())
+}
+
+/// Her bağlantıda çözümlenen tüm SocketAddr hedeflerini doğrulayan ureq çözücüsü.
+pub(crate) struct PublicResolver;
+
+impl ureq::Resolver for PublicResolver {
+    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        let addrs: Vec<std::net::SocketAddr> =
+            std::net::ToSocketAddrs::to_socket_addrs(netloc)?.collect();
+        if addrs.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "dns boş döndü",
+            ));
+        }
+        if addrs.iter().any(|a| !is_public_ip(a.ip())) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "kamuya açık olmayan ip engellendi",
+            ));
+        }
+        Ok(addrs)
+    }
+}
+
 pub(crate) fn agent_fast() -> &'static ureq::Agent {
     static AGENT_FAST: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT_FAST.get_or_init(|| {
         ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(5))
+            .redirects(0)
+            .resolver(PublicResolver)
             .build()
     })
 }
@@ -108,27 +285,43 @@ pub(crate) static ACTIVE_REQ: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) static REQ_SEQ: AtomicUsize = AtomicUsize::new(0);
 
-pub(crate) struct Slot;
+pub(crate) struct Slot<'a>(&'a AtomicUsize);
 
-impl Drop for Slot {
+impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        ACTIVE_REQ.fetch_sub(1, Ordering::SeqCst);
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
-pub(crate) fn throttle() -> Slot {
+pub(crate) fn acquire_slot<'a>(
+    counter: &'a AtomicUsize,
+    limit: usize,
+    max_spins: usize,
+    sleep: Duration,
+) -> Option<Slot<'a>> {
+    let mut spins = 0;
+    loop {
+        #[allow(deprecated)]
+        if counter
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < limit).then_some(n + 1)
+            })
+            .is_ok()
+        {
+            return Some(Slot(counter));
+        }
+        if spins >= max_spins {
+            return None;
+        }
+        std::thread::sleep(sleep);
+        spins += 1;
+    }
+}
+
+pub(crate) fn throttle() -> Option<Slot<'static>> {
     let seq = REQ_SEQ.fetch_add(1, Ordering::Relaxed);
     std::thread::sleep(Duration::from_millis((seq % 7) as u64 * 25));
-    let mut spins = 0;
-    while ACTIVE_REQ.fetch_add(1, Ordering::SeqCst) >= 10 {
-        ACTIVE_REQ.fetch_sub(1, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(50));
-        spins += 1;
-        if spins > 200 {
-            break;
-        }
-    }
-    Slot
+    acquire_slot(&ACTIVE_REQ, 10, 200, Duration::from_millis(50))
 }
 
 /// Çerez kavanozu: duvarlı uçlar (Yahoo YBV/sB, Qwant datadome, DDG kl/df)

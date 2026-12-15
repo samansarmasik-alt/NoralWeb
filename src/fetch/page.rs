@@ -1,6 +1,6 @@
 //! Sayfa çekimi, karakter kodlama çözümü ve bağlantı/meta çıkarımı.
 
-use super::http::{agent_fast, ua_rot, with_retry};
+use super::http::{agent_fast, ua_rot, validate_public_url, with_retry};
 use super::parsers::BAD_EXT;
 use super::{cut_blocks, host_of, strip_tags};
 
@@ -128,27 +128,118 @@ pub(crate) fn bare_urls(body: &str, base_host: &str) -> Vec<String> {
     out
 }
 
+const MAX_FETCH_REDIRECTS: usize = 5;
+
+/// Yönlendirme `Location` başlığını mevcut URL'ye göre mutlak URL'ye çevirir.
+pub(crate) fn resolve_redirect_url(base: &str, location: &str) -> Option<String> {
+    let loc = location.trim();
+    if loc.is_empty() || loc.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+        return None;
+    }
+    let sep = base.find("://")?;
+    let scheme = &base[..sep];
+    let after_scheme = &base[sep + 3..];
+    let auth_end = after_scheme.find(['/', '?', '#']).unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..auth_end];
+    if authority.is_empty() {
+        return None;
+    }
+    if (loc.len() >= 7 && loc[..7].eq_ignore_ascii_case("http://"))
+        || (loc.len() >= 8 && loc[..8].eq_ignore_ascii_case("https://"))
+    {
+        return Some(loc.to_string());
+    }
+    if loc.starts_with("//") {
+        return Some(format!("{scheme}:{loc}"));
+    }
+    if loc.starts_with('/') {
+        return Some(format!("{scheme}://{authority}{loc}"));
+    }
+    if loc.starts_with('?') {
+        let base_no_q = base.split(['?', '#']).next().unwrap_or(base);
+        return Some(format!("{base_no_q}{loc}"));
+    }
+    if loc.starts_with('#') {
+        let base_no_frag = base.split('#').next().unwrap_or(base);
+        return Some(format!("{base_no_frag}{loc}"));
+    }
+    // Başka bir şema (file:, ftp:, javascript:, data: vb.) varsa doğrudan döndür; validate_public_url reddeder.
+    let first_delim = loc.find(['/', '?', '#']).unwrap_or(loc.len());
+    if loc[..first_delim].contains(':') {
+        return Some(loc.to_string());
+    }
+    let base_no_q = base.split(['?', '#']).next().unwrap_or(base);
+    let prefix_len = sep + 3 + authority.len();
+    let dir = if base_no_q.len() > prefix_len {
+        match base_no_q[prefix_len..].rfind('/') {
+            Some(idx) => &base_no_q[..prefix_len + idx + 1],
+            None => &base_no_q[..prefix_len],
+        }
+    } else {
+        base_no_q
+    };
+    if dir.ends_with('/') {
+        Some(format!("{dir}{loc}"))
+    } else {
+        Some(format!("{dir}/{loc}"))
+    }
+}
+
+/// Sınırlı manuel yönlendirme döngüsü (en fazla 5 sıçrama); her adımda hedef URL doğrulanır.
+pub(crate) fn fetch_page_response_with<F>(
+    agent: &ureq::Agent,
+    url: &str,
+    mut validate_hop: F,
+) -> Option<(ureq::Response, String)>
+where
+    F: FnMut(usize, &str) -> Result<(), String>,
+{
+    let mut current = url.to_string();
+    for hop in 0..=MAX_FETCH_REDIRECTS {
+        if validate_hop(hop, &current).is_err() {
+            return None;
+        }
+        let low = current.to_lowercase();
+        if BAD_EXT.iter().any(|e| low.contains(e)) {
+            return None;
+        }
+        let resp = with_retry(|| {
+            agent
+                .get(&current)
+                .set("User-Agent", ua_rot())
+                .set("Accept", "text/html")
+                .set("Accept-Charset", "utf-8")
+                .call()
+                .map_err(Box::new)
+        })
+        .ok()?;
+        if matches!(resp.status(), 301 | 302 | 303 | 307 | 308) {
+            if hop == MAX_FETCH_REDIRECTS {
+                return None;
+            }
+            let location = resp.header("location")?;
+            current = resolve_redirect_url(&current, location)?;
+            continue;
+        }
+        return Some((resp, current));
+    }
+    None
+}
+
 pub fn fetch_page(url: &str) -> Option<PageData> {
+    if validate_public_url(url).is_err() {
+        return None;
+    }
     fetch_page_inner(url, true)
 }
 
 pub(crate) fn fetch_page_inner(url: &str, follow_hubs: bool) -> Option<PageData> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+    if validate_public_url(url).is_err() {
         return None;
     }
-    let low = url.to_lowercase();
-    if BAD_EXT.iter().any(|e| low.contains(e)) {
-        return None;
-    }
-    let resp = with_retry(|| {
-        agent_fast()
-            .get(url)
-            .set("User-Agent", ua_rot())
-            .set("Accept", "text/html")
-            .set("Accept-Charset", "utf-8")
-            .call().map_err(Box::new)
-    })
-    .ok()?;
+    let agent = agent_fast();
+    let (resp, final_url) =
+        fetch_page_response_with(agent, url, |_hop, target| validate_public_url(target))?;
     let ct = resp.header("content-type").unwrap_or("").to_lowercase();
     if !ct.is_empty() && !ct.contains("html") && !ct.contains("text") {
         return None;
@@ -197,8 +288,8 @@ pub(crate) fn fetch_page_inner(url: &str, follow_hubs: bool) -> Option<PageData>
         title
     };
     // linkler
-    let base_host = host_of(url);
-    let base_proto = if url.starts_with("https") { "https" } else { "http" };
+    let base_host = host_of(&final_url);
+    let base_proto = if final_url.starts_with("https") { "https" } else { "http" };
     let mut links: Vec<(String, String)> = Vec::new();
     let mut pos = 0;
     while links.len() < 12 {
@@ -273,6 +364,9 @@ pub(crate) fn fetch_page_inner(url: &str, follow_hubs: bool) -> Option<PageData>
             .map(|(_, u)| u.clone())
             .collect();
         for h in hubs {
+            if validate_public_url(&h).is_err() {
+                continue;
+            }
             if let Some(sub) = fetch_page_inner(&h, false) {
                 for (a, u) in sub.links.into_iter().take(6) {
                     if links.len() >= 22 {

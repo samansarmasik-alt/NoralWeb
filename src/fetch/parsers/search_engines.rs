@@ -1,6 +1,6 @@
 //! search_engines ayrıştırıcıları.
 
-use super::super::{dec, norm_url, strip_tags};
+use super::super::{dec, is_http_url, norm_url, strip_tags};
 
 /// SearXNG JSON gövdesinden (title, url, content) çıkarır — katı şema yok, ekstra alanlar olabilir.
 pub(crate) fn parse_searxng(body: &str) -> Vec<(String, String, String)> {
@@ -17,7 +17,7 @@ pub(crate) fn parse_searxng(body: &str) -> Vec<(String, String, String)> {
             it.get("url").and_then(|x| x.as_str()).unwrap_or(""),
             it.get("content").and_then(|x| x.as_str()).unwrap_or(""),
         );
-        if ti.is_empty() || ur.is_empty() {
+        if ti.is_empty() || !is_http_url(ur) {
             continue;
         }
         out.push((ti.to_string(), ur.to_string(), sn.to_string()));

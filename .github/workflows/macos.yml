@@ -4,12 +4,14 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build:
     runs-on: macos-14
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Surumu Cargo.toml'dan oku
         run: |
           VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
@@ -19,8 +21,8 @@ jobs:
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: CLI (arm64 + x64)
         run: |
-          cargo build --release --manifest-path cli/Cargo.toml
-          cargo build --release --manifest-path cli/Cargo.toml --target x86_64-apple-darwin
+          cargo build --release --locked --manifest-path cli/Cargo.toml
+          cargo build --release --locked --manifest-path cli/Cargo.toml --target x86_64-apple-darwin
           cp cli/target/release/noral-cli noral-cli-macos-arm64
           cp cli/target/x86_64-apple-darwin/release/noral-cli noral-cli-macos-x64
           ./noral-cli-macos-arm64 --version
@@ -28,13 +30,35 @@ jobs:
         run: |
           sed -i '' 's/\r$//' pack-macos.sh
           chmod +x pack-macos.sh
-          cargo build --release
-          cargo build --release --target x86_64-apple-darwin
+          cargo build --release --locked
+          cargo build --release --locked --target x86_64-apple-darwin
           ./pack-macos.sh arm64 target/release/noral-web "$VERSION"
           ./pack-macos.sh x64 target/x86_64-apple-darwin/release/noral-web "$VERSION"
+      - name: SHA256SUMS olustur
+        run: |
+          shasum -a 256 \
+            noral-cli-macos-arm64 \
+            noral-cli-macos-x64 \
+            NoralWeb-macos-arm64.tar.gz \
+            NoralWeb-macos-x64.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: Build provenance attestation
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            noral-cli-macos-arm64
+            noral-cli-macos-x64
+            NoralWeb-macos-arm64.tar.gz
+            NoralWeb-macos-x64.tar.gz
+            SHA256SUMS
       - name: Release'e yukle
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "$TAG" noral-cli-macos-arm64 noral-cli-macos-x64 NoralWeb-macos-arm64.tar.gz NoralWeb-macos-x64.tar.gz --clobber
+          gh release upload "$TAG" \
+            noral-cli-macos-arm64 \
+            noral-cli-macos-x64 \
+            NoralWeb-macos-arm64.tar.gz \
+            NoralWeb-macos-x64.tar.gz \
+            SHA256SUMS
           gh release view "$TAG" --json assets --jq '.assets[].name'

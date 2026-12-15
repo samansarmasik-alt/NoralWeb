@@ -1212,3 +1212,561 @@ fn ddg_html_challenge_lite_yedek() {
     assert_eq!(sources, vec!["DDG-Web(1)".to_string()]);
 }
 
+#[test]
+fn http_url_scheme_allowlist() {
+    assert!(is_http_url("https://example.com/safe"));
+    assert!(is_http_url("http://example.com"));
+    assert!(is_http_url("  HTTPS://EXAMPLE.COM/path  "));
+    assert!(!is_http_url("javascript:alert(1)"));
+    assert!(!is_http_url("JaVaScRiPt:alert(1)"));
+    assert!(!is_http_url("javascript://x/%0avoid('NORAL_XSS_MARKER')"));
+    assert!(!is_http_url("  javascript:alert(1)"));
+    assert!(!is_http_url("\x01https://example.com"));
+    assert!(!is_http_url("https://example.com\nfoo"));
+    assert!(!is_http_url("data:text/html,<script>alert(1)</script>"));
+    assert!(!is_http_url("file:///etc/passwd"));
+    assert!(!is_http_url("vbscript:msgbox(1)"));
+    assert!(!is_http_url("about:blank"));
+    assert!(!is_http_url("http://"));
+    assert!(!is_http_url("https://"));
+    assert!(!is_http_url(""));
+}
+
+#[test]
+fn http_url_validation_rejects_unsafe_schemes_and_control_chars() {
+    assert!(validate_http_url("file:///etc/hosts").is_err());
+    assert!(validate_http_url("custom-scheme://marker").is_err());
+    assert!(validate_http_url("javascript:alert(1)").is_err());
+    assert!(validate_http_url("https://example.com/\r\nfoo").is_err());
+    assert!(validate_http_url("https://example.com/\n").is_err());
+    assert!(validate_http_url("https://example.com/\0").is_err());
+    assert!(validate_http_url("http://").is_err());
+    assert!(validate_http_url("https:///only-path").is_err());
+
+    assert_eq!(
+        validate_http_url("https://example.com/?a=1&b=2").unwrap(),
+        "https://example.com/?a=1&b=2"
+    );
+    assert_eq!(
+        validate_http_url("HTTPS://Example.COM/p?q=%20&x=1").unwrap(),
+        "https://example.com/p?q=%20&x=1"
+    );
+}
+
+#[test]
+fn searxng_drops_non_http_schemes() {
+    let body = r#"{"query":"test","results":[
+        {"url":"https://safe.example/1","title":"Safe HTTPS","content":"ok"},
+        {"url":"http://safe.example/2","title":"Safe HTTP","content":"ok"},
+        {"url":"javascript://x/%0avoid('NORAL_XSS_MARKER')","title":"XSS JS","content":"bad"},
+        {"url":"JaVaScRiPt:alert(1)","title":"Mixed JS","content":"bad"},
+        {"url":"data:text/html,<script>alert(1)</script>","title":"Data URI","content":"bad"},
+        {"url":"file:///etc/passwd","title":"File URI","content":"bad"}
+    ]}"#;
+    let r = parse_searxng(body);
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[0].1, "https://safe.example/1");
+    assert_eq!(r[1].1, "http://safe.example/2");
+}
+
+#[test]
+fn live_search_filter_drops_non_http_schemes() {
+    let mk = |u: &str| Candidate {
+        title: "T".into(),
+        url: u.into(),
+        snippet: "S".into(),
+        source: "test".into(),
+        depth: 0,
+        page: String::new(),
+    };
+    let mut cands = vec![
+        mk("https://example.com/a"),
+        mk("http://example.com/b"),
+        mk("https://example.com/a/"),
+        mk("javascript:alert(1)"),
+        mk("  JaVaScRiPt://x/%0aalert(1)"),
+        mk("data:text/html,hi"),
+        mk("file:///etc/hosts"),
+        mk("about:blank"),
+    ];
+    let _seen = filter_and_dedup_candidates(&mut cands);
+    let urls: Vec<&str> = cands.iter().map(|c| c.url.as_str()).collect();
+    assert_eq!(urls, vec!["https://example.com/a", "http://example.com/b"]);
+}
+
+#[test]
+fn paylasilan_ajan_kimligi() {
+    assert!(std::ptr::eq(agent(), agent()));
+    assert!(std::ptr::eq(agent_fast(), agent_fast()));
+    assert!(std::ptr::eq(agent_long(), agent_long()));
+    assert!(std::ptr::eq(agent_noredir(), agent_noredir()));
+
+    // Dört yardımcı birbirinden ayrı örnekler olmalı (farklı timeout/redirect ayarları).
+    assert!(!std::ptr::eq(agent(), agent_fast()));
+    assert!(!std::ptr::eq(agent(), agent_long()));
+    assert!(!std::ptr::eq(agent(), agent_noredir()));
+}
+
+#[test]
+fn noredir_yonlendirmeyi_reddeder() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+
+    let srv = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let mut buf = [0u8; 1024];
+        let _ = stream.read(&mut buf);
+        let resp = "HTTP/1.1 307 Temporary Redirect\r\n\
+                    Location: /hedef\r\n\
+                    Set-Cookie: sid=test123; Path=/\r\n\
+                    Content-Length: 0\r\n\
+                    Connection: close\r\n\r\n";
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+    });
+
+    let url = format!("http://{}/basla", addr);
+    let res = agent_noredir().get(&url).call();
+    srv.join().unwrap();
+
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "agent_noredir yönlendirmeyi takip etmemeli"
+    );
+    match res {
+        Ok(r) => {
+            assert_eq!(r.status(), 307);
+            assert_eq!(r.header("set-cookie"), Some("sid=test123; Path=/"));
+        }
+        Err(ureq::Error::Status(code, r)) => {
+            assert_eq!(code, 307);
+            assert_eq!(r.header("set-cookie"), Some("sid=test123; Path=/"));
+        }
+        Err(e) => panic!("beklenmeyen hata: {}", e),
+    }
+}
+
+#[test]
+fn ajan_tcp_baglantisini_yeniden_kullanir() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    const REQ_COUNT: usize = 5;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepted = std::sync::Arc::new(AtomicUsize::new(0));
+    let accepted_srv = accepted.clone();
+
+    let srv = std::thread::spawn(move || {
+        let mut served = 0usize;
+        while served < REQ_COUNT {
+            let (mut stream, _) = listener.accept().unwrap();
+            accepted_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            while served < REQ_COUNT {
+                buf.clear();
+                let mut closed = false;
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut tmp) {
+                        Ok(0) => {
+                            closed = true;
+                            break;
+                        }
+                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        Err(_) => {
+                            closed = true;
+                            break;
+                        }
+                    }
+                }
+                if closed {
+                    break;
+                }
+                let resp = "HTTP/1.1 200 OK\r\n\
+                            Content-Length: 2\r\n\
+                            Connection: keep-alive\r\n\r\nok";
+                stream.write_all(resp.as_bytes()).unwrap();
+                stream.flush().unwrap();
+                served += 1;
+            }
+        }
+    });
+
+    let url = format!("http://{}/ping", addr);
+    for _ in 0..REQ_COUNT {
+        let body = agent().get(&url).call().unwrap().into_string().unwrap();
+        assert_eq!(body, "ok");
+    }
+    srv.join().unwrap();
+
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        1,
+        "ardışık {} istek tek TCP bağlantısını yeniden kullanmalı",
+        REQ_COUNT
+    );
+}
+
+#[test]
+fn throttle_slot_acquisition_and_release() {
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    let counter = AtomicUsize::new(0);
+    let s1 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+    assert!(s1.is_some());
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+
+    let s2 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+    assert!(s2.is_some());
+    assert_eq!(counter.load(Ordering::SeqCst), 2);
+
+    drop(s1);
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+
+    let s3 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+    assert!(s3.is_some());
+    assert_eq!(counter.load(Ordering::SeqCst), 2);
+
+    drop(s2);
+    drop(s3);
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn throttle_timeout_does_not_underflow() {
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    let counter = AtomicUsize::new(0);
+    let s1 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+    let s2 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+    assert!(s1.is_some() && s2.is_some());
+    assert_eq!(counter.load(Ordering::SeqCst), 2);
+
+    for _ in 0..5 {
+        let timed_out = acquire_slot(&counter, 2, 3, Duration::from_millis(1));
+        assert!(timed_out.is_none());
+        drop(timed_out);
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+    }
+
+    drop(s1);
+    drop(s2);
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn throttle_concurrent_contention() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Arc, Barrier};
+    use std::time::Duration;
+
+    let limit = 4;
+    let threads = 24;
+    let counter = Arc::new(AtomicUsize::new(0));
+    let max_observed = Arc::new(AtomicUsize::new(0));
+    let acquired_count = Arc::new(AtomicUsize::new(0));
+    let barrier = Arc::new(Barrier::new(threads));
+
+    let handles: Vec<_> = (0..threads)
+        .map(|_| {
+            let counter = Arc::clone(&counter);
+            let max_observed = Arc::clone(&max_observed);
+            let acquired_count = Arc::clone(&acquired_count);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                let slot = acquire_slot(&counter, limit, 200, Duration::from_millis(1));
+                if let Some(_slot) = slot {
+                    acquired_count.fetch_add(1, Ordering::SeqCst);
+                    let active = counter.load(Ordering::SeqCst);
+                    assert!(
+                        active <= limit,
+                        "active requests {} exceeded limit {}",
+                        active,
+                        limit
+                    );
+                    max_observed.fetch_max(active, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            })
+        })
+        .collect();
+
+    for h in handles {
+        h.join().expect("worker thread panicked");
+    }
+
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+    assert!(max_observed.load(Ordering::SeqCst) <= limit);
+    assert!(acquired_count.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
+fn throttle_post_timeout_recovery() {
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    let counter = AtomicUsize::new(0);
+    let s1 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+    let s2 = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+    assert!(s1.is_some() && s2.is_some());
+
+    // Saturate and force a timeout; dropping None must not corrupt the counter.
+    let timed_out = acquire_slot(&counter, 2, 2, Duration::from_millis(1));
+    assert!(timed_out.is_none());
+    drop(timed_out);
+
+    // Release held slots and verify immediate recovery with max_spins = 0.
+    drop(s1);
+    drop(s2);
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+
+    let recovered = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+    assert!(recovered.is_some());
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+    drop(recovered);
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn throttle_slot_releases_on_panic_unwind() {
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    let counter = AtomicUsize::new(0);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _slot = acquire_slot(&counter, 2, 0, Duration::from_millis(1));
+        assert!(_slot.is_some());
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        panic!("simulated failure inside with_retry");
+    }));
+    assert!(result.is_err());
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn public_url_guard_ipv4_ipv6_mapped() {
+    // Engellenen IPv4 aralıkları
+    for blocked in [
+        "http://127.0.0.1/canary",
+        "http://127.255.255.254:8080/x",
+        "http://10.0.0.1/",
+        "http://172.16.0.1/",
+        "http://172.31.255.255/",
+        "http://192.168.1.1/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://100.64.0.1/",
+        "http://100.127.255.254/",
+        "http://0.0.0.0/",
+        "http://224.0.0.1/",
+        "http://255.255.255.255/",
+        "http://240.0.0.1/",
+        "http://localhost/admin",
+        "http://sub.localhost/admin",
+        // Engellenen IPv6 aralıkları
+        "http://[::1]/",
+        "http://[::]/",
+        "http://[fc00::1]/",
+        "http://[fd12:3456::1]/",
+        "http://[fe80::1]/",
+        "http://[ff02::1]/",
+        // Engellenen IPv4-mapped IPv6 adresleri
+        "http://[::ffff:127.0.0.1]/",
+        "http://[::ffff:10.0.0.1]/",
+        "http://[::ffff:172.16.0.1]/",
+        "http://[::ffff:192.168.1.1]/",
+        "http://[::ffff:169.254.169.254]/",
+        "http://[::ffff:100.64.0.1]/",
+        // Geçersiz şemalar ve otorite hileleri
+        "file:///etc/passwd",
+        "ftp://1.1.1.1/file",
+        "javascript:alert(1)",
+        "data:text/html,hi",
+        "http://1.1.1.1@127.0.0.1/",
+        "http://127.0.0.1\\@1.1.1.1/",
+        "http://nonexistent.invalid.tld.noraltest/",
+    ] {
+        assert!(
+            validate_public_url(blocked).is_err(),
+            "engellenmeliydi: {blocked}"
+        );
+    }
+
+    // Kamuya açık IPv4, IPv6 ve IPv4-mapped IPv6 izinli olmalı
+    for allowed in [
+        "http://1.1.1.1/",
+        "https://8.8.8.8/",
+        "https://93.184.216.34/page",
+        "http://100.63.255.255/",
+        "http://100.128.0.1/",
+        "http://172.15.0.1/",
+        "http://172.32.0.1/",
+        "https://[2606:4700:4700::1111]/",
+        "https://[2001:4860:4860::8888]/",
+        "http://[::ffff:1.1.1.1]/",
+        "https://[::ffff:93.184.216.34]/",
+    ] {
+        assert!(
+            validate_public_url(allowed).is_ok(),
+            "izin verilmeliydi: {allowed}"
+        );
+    }
+}
+
+#[test]
+fn fetch_page_blocks_direct_and_redirect_loopback() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().unwrap().port();
+    let canary_html = format!(
+        "<html><head><title>Canary</title></head><body><p>SECRET_CANARY_TOKEN {}</p></body></html>",
+        "x".repeat(250)
+    );
+    let canary_clone = canary_html.clone();
+    let handle = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("GET /redirect ") {
+                    let resp = "HTTP/1.1 302 Found\r\nLocation: /redirect-target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        canary_clone.len(),
+                        canary_clone
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    });
+
+    let direct = fetch_page(&format!("http://127.0.0.1:{port}/canary"));
+    let redirect = fetch_page(&format!("http://127.0.0.1:{port}/redirect"));
+    assert!(direct.is_none(), "direct loopback fetch must be blocked");
+    assert!(redirect.is_none(), "302 redirect to loopback must be blocked");
+
+    // Doğrudan engellenen diğer hedefler de None dönmeli
+    assert!(fetch_page("http://[::1]/canary").is_none());
+    assert!(fetch_page("http://169.254.169.254/latest/meta-data/").is_none());
+    assert!(fetch_page("http://[::ffff:127.0.0.1]/canary").is_none());
+
+    let _ = handle.join();
+}
+
+#[test]
+fn manual_redirect_loop_blocks_301_302_307_308_to_private_targets() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().unwrap().port();
+    let canary_hits = Arc::new(AtomicUsize::new(0));
+    let hits_bg = Arc::clone(&canary_hits);
+
+    let targets = [
+        ("/r301", 301, format!("http://127.0.0.1:{port}/canary")),
+        ("/r302", 302, "http://169.254.169.254/latest/meta-data/".to_string()),
+        ("/r307", 307, format!("http://[::1]:{port}/canary")),
+        ("/r308", 308, format!("http://[::ffff:127.0.0.1]:{port}/canary")),
+        ("/rrel", 302, "/canary".to_string()),
+    ];
+    let targets_bg: Vec<(String, u16, String)> = targets
+        .iter()
+        .map(|(p, c, l)| (p.to_string(), *c, l.clone()))
+        .collect();
+
+    let handle = std::thread::spawn(move || {
+        for _ in 0..targets_bg.len() {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("");
+                if let Some((_, code, loc)) = targets_bg.iter().find(|(p, _, _)| p == path) {
+                    let resp = format!(
+                        "HTTP/1.1 {code} Redirect\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    hits_bg.fetch_add(1, Ordering::SeqCst);
+                    let body = format!("<html><body>{}</body></html>", "x".repeat(250));
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        }
+    });
+
+    // Hop 0'da yerel test sunucusuna bağlanmasına izin ver, ancak hop >= 1'de gerçek validate_public_url koşsun.
+    let test_agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(5))
+        .redirects(0)
+        .build();
+    for (path, code, _) in &targets {
+        let url = format!("http://127.0.0.1:{port}{path}");
+        let res = fetch_page_response_with(&test_agent, &url, |hop, target| {
+            if hop == 0 {
+                Ok(())
+            } else {
+                validate_public_url(target)
+            }
+        });
+        assert!(
+            res.is_none(),
+            "HTTP {code} yönlendirmesi ({path}) engellenmeliydi"
+        );
+    }
+
+    let _ = handle.join();
+    assert_eq!(
+        canary_hits.load(Ordering::SeqCst),
+        0,
+        "engellenen yönlendirme hedefi hiç çağrılmamalıydı"
+    );
+}
+
+#[test]
+fn public_resolver_blocks_private_and_allows_public() {
+    use ureq::Resolver;
+    let r = PublicResolver;
+    assert!(r.resolve("127.0.0.1:80").is_err());
+    assert!(r.resolve("[::1]:80").is_err());
+    assert!(r.resolve("169.254.169.254:80").is_err());
+    assert!(r.resolve("[::ffff:127.0.0.1]:80").is_err());
+    assert!(r.resolve("10.0.0.1:443").is_err());
+    assert!(r.resolve("1.1.1.1:443").is_ok());
+    assert!(r.resolve("[2606:4700:4700::1111]:443").is_ok());
+}
+

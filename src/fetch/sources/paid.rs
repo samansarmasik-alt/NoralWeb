@@ -2,11 +2,14 @@
 
 use crate::research::Candidate;
 use super::super::{add_cost_usd, enc};
-use super::super::http::{agent, ua_rot, with_retry};
+use super::super::http::{agent, ua_rot, validate_public_url, with_retry};
 
 /// 5) Brave Search — exe yanı öncelikli, yedek appdata (ücretsiz anahtar).
 pub(crate) fn src_brave(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<String>) {
-    let Ok(key) = std::fs::read_to_string(anahtar_yolu("brave-key.txt")) else {
+    let Some(p) = anahtar_yolu("brave-key.txt") else {
+        return;
+    };
+    let Ok(key) = std::fs::read_to_string(p) else {
         return;
     };
     let key = key.trim().to_string();
@@ -66,21 +69,21 @@ pub(crate) fn src_brave(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec
 }
 
 /// Anahtar yolu: önce exe yanı, yoksa %APPDATA%/NoralWeb (OneDrive senkron derdine çare).
-pub(crate) fn anahtar_yolu(dosya: &str) -> std::path::PathBuf {
+pub(crate) fn anahtar_yolu(dosya: &str) -> Option<std::path::PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(d) = exe.parent() {
             let p = d.join(dosya);
             if p.exists() {
-                return p;
+                return Some(p);
             }
         }
     }
-    crate::nim::appdata_dir().join(dosya)
+    crate::nim::appdata_dir().map(|d| d.join(dosya))
 }
 
 /// Apinex anahtarı (exe yanı öncelikli, yedek appdata).
 pub(crate) fn apinex_key() -> Option<String> {
-    let k = std::fs::read_to_string(anahtar_yolu("apinex-key.txt")).ok()?;
+    let k = std::fs::read_to_string(anahtar_yolu("apinex-key.txt")?).ok()?;
     let k = k.trim().to_string();
     if k.is_empty() {
         None
@@ -312,7 +315,7 @@ pub(crate) fn provider_key(service: &str) -> Option<String> {
         "langsearch" => "langsearch-key.txt",
         _ => return None,
     };
-    let p = anahtar_yolu(file);
+    let p = anahtar_yolu(file)?;
     let k = std::fs::read_to_string(p).ok()?.trim().to_string();
     if k.is_empty() {
         None
@@ -532,7 +535,7 @@ pub(crate) fn src_langsearch(query: &str, out: &mut Vec<Candidate>, sources: &mu
 /// Maliyet $0.00005/sayfa, sayaça işlenir.
 #[allow(dead_code)] // Desktop (src/main.rs) tarafından kullanılır.
 pub fn apinex_contents(url: &str) -> Option<(String, String)> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+    if validate_public_url(url).is_err() {
         return None;
     }
     let v = apinex_post(

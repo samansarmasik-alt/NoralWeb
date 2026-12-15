@@ -95,46 +95,35 @@ pub fn sigmoid(x: f32) -> f32 {
 }
 
 pub fn forward(net: &NetSpec, x: [f32; N_IN]) -> Trace {
-    // forward_full sırası: (z1, h1, z2, h2, o_ham, o_sig) — ham o alınır, TEK sigmoid!
-    let (_, _, _, hidden, o, _) = forward_full(net, x);
+    let (_, hidden, output) = forward_full(net, x);
     Trace {
         feats: x,
         hidden,
-        output: sigmoid(o),
+        output,
     }
 }
 
-/// Ara değerlerle ileri-besleme: (z1, h1, z2, h2, z3, o).
-fn forward_full(
-    net: &NetSpec,
-    x: [f32; N_IN],
-) -> (
-    [f32; H1],
-    [f32; H1],
-    [f32; H2],
-    [f32; H2],
-    f32,
-    f32,
-) {
-    let mut z1 = [0.0f32; H1];
-    let mut h1 = [0.0f32; H1];
-    for h in 0..H1 {
-        let mut s = net.b1[h];
-        for i in 0..N_IN {
-            s += net.w1[i * H1 + h] * x[i];
+/// Ara değerlerle ileri-besleme: (h1, h2, o).
+fn forward_full(net: &NetSpec, x: [f32; N_IN]) -> ([f32; H1], [f32; H2], f32) {
+    let mut h1 = net.b1;
+    for (i, &xi) in x.iter().enumerate() {
+        let row = i * H1;
+        for (h, h1h) in h1.iter_mut().enumerate() {
+            *h1h += net.w1[row + h] * xi;
         }
-        z1[h] = s;
-        h1[h] = tanh(s);
     }
-    let mut z2 = [0.0f32; H2];
-    let mut h2 = [0.0f32; H2];
-    for h in 0..H2 {
-        let mut s = net.b2[h];
-        for k in 0..H1 {
-            s += net.w2[k * H2 + h] * h1[k];
+    for v in &mut h1 {
+        *v = tanh(*v);
+    }
+    let mut h2 = net.b2;
+    for (k, &h1k) in h1.iter().enumerate() {
+        let row = k * H2;
+        for (h, h2h) in h2.iter_mut().enumerate() {
+            *h2h += net.w2[row + h] * h1k;
         }
-        z2[h] = s;
-        h2[h] = tanh(s);
+    }
+    for v in &mut h2 {
+        *v = tanh(*v);
     }
     let mut o = net.b3;
     for h in 0..H2 {
@@ -144,9 +133,10 @@ fn forward_full(
     for i in 0..N_IN {
         o += net.v[i] * x[i];
     }
-    (z1, h1, z2, h2, o, sigmoid(o))
+    (h1, h2, sigmoid(o))
 }
 
+#[cfg(test)]
 type Grads = (
     [f32; N_IN * H1],
     [f32; H1],
@@ -158,8 +148,9 @@ type Grads = (
 );
 
 /// Tek örnek gradyanı (dL/do verildiğinde). Zincir: o → h2 → h1 → w1 + atla-bağ.
+#[cfg(test)]
 fn grads(net: &NetSpec, x: [f32; N_IN], d_l_do: f32) -> Grads {
-    let (_, h1, _, h2, _, s) = forward_full(net, x);
+    let (h1, h2, s) = forward_full(net, x);
     let d3 = d_l_do * s * (1.0 - s);
     let mut gw1 = [0.0f32; N_IN * H1];
     let mut gb1 = [0.0f32; H1];
@@ -181,8 +172,7 @@ fn grads(net: &NetSpec, x: [f32; N_IN], d_l_do: f32) -> Grads {
     for k in 0..H1 {
         let mut back = 0.0;
         for h in 0..H2 {
-            let d2 = d3 * net.w3[h] * (1.0 - h2[h] * h2[h]);
-            back += d2 * net.w2[k * H2 + h];
+            back += gb2[h] * net.w2[k * H2 + h];
         }
         let d1 = back * (1.0 - h1[k] * h1[k]);
         gb1[k] = d1;
@@ -193,6 +183,7 @@ fn grads(net: &NetSpec, x: [f32; N_IN], d_l_do: f32) -> Grads {
     (gw1, gb1, gw2, gb2, gw3, d3, gv)
 }
 
+#[cfg(test)]
 fn apply(net: &mut NetSpec, g: &Grads, lr: f32, decay: f32) {
     for i in 0..N_IN {
         for h in 0..H1 {
@@ -221,6 +212,80 @@ fn apply(net: &mut NetSpec, g: &Grads, lr: f32, decay: f32) {
             net.v[i] = 0.0;
         }
     }
+}
+
+/// Tek çift için kaynaştırılmış ileri-besleme + geri-yayılım + ağırlık güncellemesi.
+fn train_pair_step(net: &mut NetSpec, good: [f32; N_IN], bad: [f32; N_IN], lr: f32) -> f32 {
+    const DECAY: f32 = 0.01;
+    let (h1g, h2g, og) = forward_full(net, good);
+    let (h1b, h2b, ob) = forward_full(net, bad);
+    let d = og - ob;
+    let s = sigmoid(d);
+    let pair_loss = -(s.ln().max(-20.0));
+    let push = 1.0 - s;
+
+    let d3g = (-push) * og * (1.0 - og);
+    let d3b = push * ob * (1.0 - ob);
+
+    let mut d2g = [0.0f32; H2];
+    let mut d2b = [0.0f32; H2];
+    for h in 0..H2 {
+        d2g[h] = d3g * net.w3[h] * (1.0 - h2g[h] * h2g[h]);
+        d2b[h] = d3b * net.w3[h] * (1.0 - h2b[h] * h2b[h]);
+    }
+
+    let mut d1g = [0.0f32; H1];
+    let mut d1b = [0.0f32; H1];
+    for k in 0..H1 {
+        let row = k * H2;
+        let h1gk = h1g[k];
+        let h1bk = h1b[k];
+        let mut back_g = 0.0f32;
+        let mut back_b = 0.0f32;
+        for h in 0..H2 {
+            let idx = row + h;
+            let w = net.w2[idx];
+            back_g += d2g[h] * w;
+            back_b += d2b[h] * w;
+            let g = d2g[h] * h1gk + d2b[h] * h1bk;
+            net.w2[idx] = w - lr * (g + DECAY * w);
+        }
+        d1g[k] = back_g * (1.0 - h1gk * h1gk);
+        d1b[k] = back_b * (1.0 - h1bk * h1bk);
+    }
+
+    for i in 0..N_IN {
+        let xg = good[i];
+        let xb = bad[i];
+        let row = i * H1;
+        for h in 0..H1 {
+            let idx = row + h;
+            let g = d1g[h] * xg + d1b[h] * xb;
+            net.w1[idx] -= lr * (g + DECAY * net.w1[idx]);
+        }
+    }
+    for h in 0..H1 {
+        let g = d1g[h] + d1b[h];
+        net.b1[h] -= lr * (g + DECAY * net.b1[h]);
+    }
+    for h in 0..H2 {
+        let gb2 = d2g[h] + d2b[h];
+        net.b2[h] -= lr * (gb2 + DECAY * net.b2[h]);
+        let gw3 = d3g * h2g[h] + d3b * h2b[h];
+        net.w3[h] -= lr * (gw3 + DECAY * net.w3[h]);
+    }
+    net.b3 -= lr * ((d3g + d3b) + DECAY * net.b3);
+    for i in 0..N_IN {
+        // Atla-bağda çürüme YOK (güvenilir doğrusal önsel; ezilmesin).
+        let gv = d3g * good[i] + d3b * bad[i];
+        net.v[i] -= lr * gv;
+        // İzdüşümsel SGD: atla-bağ hep pozitif kalır (eşleşme sinyali
+        // asla cezalandırmaz — tek-boyut derslerinin garantisi).
+        if net.v[i] < 0.0 {
+            net.v[i] = 0.0;
+        }
+    }
+    pair_loss
 }
 
 /// Pairwise lojistik eğitim: iyi > kötü. Son ortalama kaybı döner.
@@ -266,37 +331,7 @@ fn train_raw(
         loss = 0.0;
         for &pi in &order {
             let (good, bad) = pairs[pi];
-            let og = forward(net, good).output;
-            let ob = forward(net, bad).output;
-            let d = og - ob;
-            let s = sigmoid(d);
-            loss += -(s.ln().max(-20.0));
-            let push = 1.0 - s;
-            let gg = grads(net, good, -push);
-            let gb = grads(net, bad, push);
-            let mut tot = gg;
-            for i in 0..N_IN {
-                for h in 0..H1 {
-                    tot.0[i * H1 + h] += gb.0[i * H1 + h];
-                }
-            }
-            for h in 0..H1 {
-                tot.1[h] += gb.1[h];
-            }
-            for k in 0..H1 {
-                for h in 0..H2 {
-                    tot.2[k * H2 + h] += gb.2[k * H2 + h];
-                }
-            }
-            for h in 0..H2 {
-                tot.3[h] += gb.3[h];
-                tot.4[h] += gb.4[h];
-            }
-            tot.5 += gb.5;
-            for i in 0..N_IN {
-                tot.6[i] += gb.6[i];
-            }
-            apply(net, &tot, lr, 0.01);
+            loss += train_pair_step(net, good, bad, lr);
         }
     }
     if pairs.is_empty() {
@@ -605,6 +640,53 @@ mod tests {
             worst = worst.max(((forward(&c, x).output - f0) / eps - g.6[i]).abs());
         }
         assert!(worst < 3e-3, "gradyan hatası: {}", worst);
+    }
+
+    #[test]
+    fn kaynastirilmis_adim_esdeger() {
+        // Kaynaştırılmış pairwise adım vs iki grads toplamı + apply — birebir sayısal eşdeğerlik.
+        let mut fused = net();
+        let mut reference = fused.clone();
+        let (good, bad) = BASE_PAIRS[0];
+        let lr = BASE_LR;
+
+        let fused_loss = train_pair_step(&mut fused, good, bad, lr);
+
+        let og = forward(&reference, good).output;
+        let ob = forward(&reference, bad).output;
+        let s = sigmoid(og - ob);
+        let ref_loss = -(s.ln().max(-20.0));
+        let push = 1.0 - s;
+        let gg = grads(&reference, good, -push);
+        let gb = grads(&reference, bad, push);
+        let mut tot = gg;
+        for i in 0..N_IN * H1 {
+            tot.0[i] += gb.0[i];
+        }
+        for h in 0..H1 {
+            tot.1[h] += gb.1[h];
+        }
+        for i in 0..H1 * H2 {
+            tot.2[i] += gb.2[i];
+        }
+        for h in 0..H2 {
+            tot.3[h] += gb.3[h];
+            tot.4[h] += gb.4[h];
+        }
+        tot.5 += gb.5;
+        for i in 0..N_IN {
+            tot.6[i] += gb.6[i];
+        }
+        apply(&mut reference, &tot, lr, 0.01);
+
+        assert_eq!(fused_loss.to_bits(), ref_loss.to_bits());
+        assert_eq!(fused.w1, reference.w1);
+        assert_eq!(fused.b1, reference.b1);
+        assert_eq!(fused.w2, reference.w2);
+        assert_eq!(fused.b2, reference.b2);
+        assert_eq!(fused.w3, reference.w3);
+        assert_eq!(fused.b3.to_bits(), reference.b3.to_bits());
+        assert_eq!(fused.v, reference.v);
     }
 
     #[test]

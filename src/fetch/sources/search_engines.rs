@@ -1,7 +1,7 @@
 //! search_engines kaynak toplayıcıları.
 
 use crate::research::Candidate;
-use super::super::{dec, enc, host_of, norm_url, strip_tags};
+use super::super::{dec, enc, host_of, is_http_url, norm_url, strip_tags};
 use super::super::http::{agent, agent_long, agent_noredir, get_text, jar_request, jar_store, ua_rot, with_retry};
 use super::super::parsers::*;
 
@@ -19,7 +19,7 @@ pub(crate) fn src_ddg_ia(query: &str, out: &mut Vec<Candidate>, sources: &mut Ve
     let abs = v.get("AbstractText").and_then(|x| x.as_str()).unwrap_or("");
     let abs_url = v.get("AbstractURL").and_then(|x| x.as_str()).unwrap_or("");
     let mut n = 0;
-    if !abs.is_empty() && !abs_url.is_empty() {
+    if !abs.is_empty() && is_http_url(abs_url) {
         out.push(Candidate {
             title: v.get("Heading").and_then(|x| x.as_str()).unwrap_or(query).to_string(),
             url: abs_url.to_string(),
@@ -46,7 +46,7 @@ pub(crate) fn src_ddg_ia(query: &str, out: &mut Vec<Candidate>, sources: &mut Ve
                     t.get("FirstURL").and_then(|x| x.as_str()).unwrap_or(""),
                 )
             };
-            if text.is_empty() || url.is_empty() {
+            if text.is_empty() || !is_http_url(url) {
                 continue;
             }
             n += 1;
@@ -89,7 +89,7 @@ pub(crate) fn src_wiby(query: &str, out: &mut Vec<Candidate>, sources: &mut Vec<
             it.get("Title").and_then(|x| x.as_str()).unwrap_or(""),
             it.get("Snippet").and_then(|x| x.as_str()).unwrap_or(""),
         );
-        if url.is_empty() {
+        if !is_http_url(url) {
             continue;
         }
         out.push(Candidate {

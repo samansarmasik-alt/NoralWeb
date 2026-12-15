@@ -18,6 +18,8 @@ mod tests;
 use crate::research::Candidate;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[allow(unused_imports)] // Desktop (src/main.rs) tarafından kullanılır.
+pub use http::validate_public_url;
 #[allow(unused_imports)] // PageData ve apinex_contents desktop (src/main.rs) tarafından kullanılır.
 pub use page::{fetch_page, PageData};
 #[allow(unused_imports)] // Desktop (src/main.rs) tarafından kullanılır.
@@ -148,7 +150,13 @@ fn strip_tags(s: &str) -> String {
                 in_tag = false;
                 o.push(' ');
             }
-            _ if !in_tag => o.push(ch),
+            _ if !in_tag => {
+                if ch.is_whitespace() {
+                    o.push(' ');
+                } else if !ch.is_control() {
+                    o.push(ch);
+                }
+            }
             _ => {}
         }
     }
@@ -178,6 +186,51 @@ fn norm_url(url: &str) -> String {
         u.pop();
     }
     u
+}
+
+/// Validates that a URL is a well-formed `http://` or `https://` URL with a
+/// non-empty host and no ASCII control characters, returning the normalized URL.
+#[allow(dead_code)] // CLI (cli/src/main.rs) tarafından kullanılır.
+pub fn validate_http_url(raw: &str) -> Result<String, &'static str> {
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("URL contains control characters");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL is empty");
+    }
+    let rest = if trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+        &trimmed[8..]
+    } else if trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+        &trimmed[7..]
+    } else {
+        return Err("only http and https URLs are allowed");
+    };
+    if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+        return Err("URL must have a non-empty host");
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| "invalid URL")?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("only http and https URLs are allowed");
+    }
+    match parsed.host_str() {
+        Some(h) if !h.is_empty() => Ok(parsed.into()),
+        _ => Err("URL must have a non-empty host"),
+    }
+}
+
+/// Yalnızca geçerli http:// veya https:// URL'lerini kabul eder (kontrol karakterleri ve güvensiz şemalar reddedilir).
+pub fn is_http_url(u: &str) -> bool {
+    validate_http_url(u).is_ok()
+}
+
+/// Aday listesinden http(s) olmayan URL'leri eler ve aynı URL'leri tekiller.
+pub(crate) fn filter_and_dedup_candidates(
+    out: &mut Vec<Candidate>,
+) -> std::collections::HashSet<String> {
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|c| is_http_url(&c.url) && seen.insert(norm_url(&c.url)));
+    seen
 }
 
 /// Ana giriş: deep=true ise 2. halka taraması da yapılır.
@@ -334,9 +387,8 @@ pub fn live_search(query: &str, deep: bool, apx: u8) -> (Vec<Candidate>, Vec<Str
         }
     }
 
-    // Tekille: aynı URL bir kez.
-    let mut seen = std::collections::HashSet::new();
-    out.retain(|c| seen.insert(norm_url(&c.url)));
+    // Yalnızca geçerli http/https URL'leri kalsın ve tekille: aynı URL bir kez.
+    let mut seen = filter_and_dedup_candidates(&mut out);
 
     // 2. halka: akıllı tohum — önce yüksek sinyalli kaynaklar, alaka kapılı.
     if deep && !out.is_empty() {
@@ -380,6 +432,9 @@ pub fn live_search(query: &str, deep: bool, apx: u8) -> (Vec<Candidate>, Vec<Str
                 seed.page = p.text.clone();
             }
             for (anchor, link) in p.links.into_iter().take(8) {
+                if !is_http_url(&link) {
+                    continue;
+                }
                 let nu = norm_url(&link);
                 if seen.contains(&nu) {
                     continue;

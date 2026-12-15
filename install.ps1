@@ -31,9 +31,10 @@ $Asset = "noral-cli-windows-x64.exe"
 $BaseUrl = "https://github.com/samansarmasik-alt/NoralWeb/releases/download/$Tag"
 $Url = "$BaseUrl/$Asset"
 
-New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 $Dest = Join-Path $InstallDir "noral.exe"
-$TmpDest = Join-Path ([System.IO.Path]::GetTempPath()) ("noral-" + [System.Guid]::NewGuid().ToString("N") + ".exe")
+$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("noral-install-" + [System.Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
+$TmpDest = Join-Path $TmpDir $Asset
 
 try {
   Write-Output "indirilen: $Url"
@@ -71,13 +72,13 @@ try {
     throw "HATA: SHA-256 uyusmazligi! beklenen=$Expected bulunan=$Actual"
   }
 
-  Move-Item -Path $TmpDest -Destination $Dest -Force
+  New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+  Move-Item -LiteralPath $TmpDest -Destination $Dest -Force
 } finally {
-  if (Test-Path $TmpDest) {
-    Remove-Item -Path $TmpDest -Force -ErrorAction SilentlyContinue
+  if (Test-Path -LiteralPath $TmpDir) {
+    Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
-
 Write-Output "kuruldu: $Dest"
 & $Dest --version
 if (-not $NoPath) {
